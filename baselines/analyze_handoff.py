@@ -39,6 +39,10 @@ for case in data:
     metrics["best_similarity"].append(case["best_embedding_similarity"])
     metrics["embedding_rank"].append(case["best_embedding_similarity_rank"])
     metrics["embedding_similarity"].append(case["embedding_similarity"])
+
+    if case.get("Top_1 is_correct"):
+      metrics["final_correct"] += 1
+      
     if "consultation_analysis" in case and "diagnoses_considered" in case["consultation_analysis"]:
         metrics["avg_doctor_considered"].append(
         len(case["consultation_analysis"]["diagnoses_considered"])
@@ -49,7 +53,7 @@ for case in data:
 
 
 
-    for k in [1, 3, 5, 7, 10]:
+    for k in [1, 3, 5, 7]:
         if case.get(f"Top_{k} is_correct"):
             metrics[f"top{k}_correct"] += 1
             rank_key = f"Top_{k} correct rank"
@@ -57,7 +61,10 @@ for case in data:
                 metrics[f"top{k}_rank"].append(case[rank_key])
 
 # Output
-def avg(arr): return round(np.mean(arr), 3)
+def avg(arr):
+    vals = [x for x in arr if x is not None]
+    return round(np.mean(vals), 3) if vals else float("nan")
+
 def acc(n): return round(n / N * 100, 2)
 
 print(f"Total Cases: {N}\n")
@@ -68,7 +75,14 @@ print(f"Avg. Tests Requested: {avg(metrics['test_count'])}")
 print(f"Avg. Info Density Score: {avg(metrics['info_density_score'])}")
 print(f"Avg. Best Embedding Similarity: {avg(metrics['best_similarity'])}")
 print(f"Avg. Embedding Similarity Rank: {avg(metrics['embedding_rank'])}")
-print((f"Avg. Embedding Similarity: {avg(avg(metrics['embedding_similarity']))}"))
+all_sims = [
+    s
+    for case_sims in metrics["embedding_similarity"]
+    if case_sims is not None
+      for s in case_sims
+  ]
+print(f"Avg. Embedding Similarity: {avg(all_sims) if all_sims else float('nan')}")
+
 print(f"Avg. Diagnoses considered Count: {avg(metrics['avg_doctor_considered'])}")
 
 print("\n=== Accuracy ===")

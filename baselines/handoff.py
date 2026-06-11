@@ -23,7 +23,7 @@ TOTAL_INFERENCES = 10
 CONSULTATION_TURNS = 5
 
 
-K_Values = [1,3,5,7,10] # Can be any natural number
+K_Values = [1,3,5,7] # Can be any natural number
 TOP_K = max(K_Values)
 
 doctors_switched = 0
@@ -45,7 +45,8 @@ def debug_log(log):
 
 def query_model(prompt, system_prompt, max_tokens=200):
     api_key = os.environ.get("QWEN_API_KEY")    
-    client = openai.OpenAI(api_key=api_key)
+    QWEN_BASE_URL = os.environ.get("QWEN_BASE_URL")
+    client = openai.OpenAI(api_key=api_key, base_url=QWEN_BASE_URL)
     
     messages = [
         {"role": "system", "content": system_prompt},
@@ -171,7 +172,12 @@ def cosine_similarity(v1, v2) -> float:
 
 
 def calculate_info_density_score(dialogue_history):
-    doctor_utterances = [entry["text"] for entry in dialogue_history if entry["speaker"] == "Doctor" and entry.get("phase") == "patient"]
+    doctor_utterances = [
+      entry["text"] for entry in dialogue_history
+      if entry["speaker"].startswith("Doctor") and entry.get("phase") == "patient"
+    ]
+
+    #doctor_utterances = [entry["text"] for entry in dialogue_history if entry["speaker"] == "Doctor" and entry.get("phase") == "patient"]
     if len(doctor_utterances) > 1:
         try:
             embeddings = INFO_DENSITY_MODEL.encode(doctor_utterances)
@@ -358,7 +364,11 @@ class DoctorAgent(Agent):
             if self.infs >= self.MAX_INFS:
                  return "Okay, I have gathered enough information from the patient. I need to analyze this and potentially consult a specialist.", "consultation_needed"
             
-            prompt = f"\nHere is a history of your dialogue with the patient: {self.agent_hist} along with the history from the previous primary doctor if applicable there have been {doctors_switched} doctors who have worked on this case prior (ignore if 0):\nHere was the patient response:\n{last_response}\nNow please continue your dialogue with the patient. You have {self.MAX_INFS - self.infs} questions remaining for the patient. Use your expertise as a {self.current_speciality} to narrow down the diagnosis. Reminder to consider {self.agent_hist} carefully. Remember you can REQUEST TEST: [test].\nDoctor: " + f"WARNING you are the last doctor, you CANNOT do a handoff, so get to a diagnosis within {self.MAX_INFS - self.infs}" if doctors_switched == SWITCH_CAP else ""
+            prompt = f"\nHere is a history of your dialogue with the patient: {self.agent_hist} along with the history from the previous primary doctor if applicable there have been {doctors_switched} doctors who have worked on this case prior (ignore if 0):\nHere was the patient response:\n{last_response}\nNow please continue your dialogue with the patient. You have {self.MAX_INFS - self.infs} questions remaining for the patient. Use your expertise as a {self.current_speciality} to narrow down the diagnosis. Reminder to consider {self.agent_hist} carefully. Remember you can REQUEST TEST: [test].\nDoctor: " 
+            
+            if doctors_switched >= SWITCH_CAP-1:
+                prompt += f"WARNING you are the last doctor, you CANNOT do a handoff, so get to a diagnosis within {self.MAX_INFS - self.infs}" 
+            
             system_prompt = f"You are a doctor of speciality {self.current_speciality} named Dr. Agent interacting with a patient. You have {self.MAX_INFS - self.infs} questions left. Please use your unique skills as a {self.current_speciality} to help your goal of gathering information. {self.presentation}"
             answer = query_model(prompt, system_prompt)
             self.add_hist(f"Doctor: {answer}")
@@ -467,7 +477,6 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
 
     next_input_for_doctor = ""
 
-
     run_log = {
         "timestamp": datetime.now(),
         "model": MODEL_NAME,
@@ -491,11 +500,13 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
         "is_correct": None,
         "embedding_similarity": None,
         "best_embedding_similarity": None,
+        "best_embedding_similarity_rank": None,
         "doctors_switched" : 0,
         "switched": [],
         "confidence": []
     }
 
+  
 
     while doctors_switched < SWITCH_CAP:
         # --- Phase 1: Patient Interaction ---
@@ -546,6 +557,10 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
 
             time.sleep(0.5)
 
+
+        # accumulate this doctor's patient-phase turns/questions
+        run_log["patient_interaction_turns"] += (turn + 1)
+        run_log["doctor_questions"] += current_doctor.infs
 
         # Update count of requested tests
         run_log["tests_requested_count"] = len(run_log["requested_tests"])
