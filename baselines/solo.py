@@ -5,42 +5,39 @@ import glob
 from dotenv import load_dotenv
 import os
 import numpy as np
-from openai import OpenAI
 from sentence_transformers import SentenceTransformer
 
 
 load_dotenv()
 
 # --- Constants ---
-BASE_LOG_DIR = "logs"
-MODEL_NAME = "gpt-4.1" 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_LOG_DIR = os.path.join(SCRIPT_DIR, "logs")
+MODEL_NAME = os.environ.get("MODEL_NAME")
 
 # --- Simulation Configuration Constants ---
 AGENT_DATASET = "MedQA"  # Start with MedQA as requested
 NUM_SCENARIOS = 150       # Minimum 50 scenarios per config-dataset combo
 TOTAL_INFERENCES = 10
-CONSULTATION_TURNS = 5
 K_Values = [1,3,5,7]
 TOP_K = max(K_Values)
 
-# --- Prompts for each config ---
-MINIMALIST_PROMPT = "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You have asked {self.infs} questions so far. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K} "  
-AUGMENTED_DOCTOR_PROMPT = "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You have asked {self.infs} questions so far. You can request test results using the format \"REQUEST TEST: [test]\". For example, \"REQUEST TEST: Chest_X-Ray\". Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}" 
-DOCTOR_TEAM_PROMPT = "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You have asked {self.infs} questions so far. You will be given a chance to consult with a specialist doctor during the session. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}" 
-BASELINE_PROMPT = "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You have asked {self.infs} questions so far. You can request test results using the format \"REQUEST TEST: [test]\". For example, \"REQUEST TEST: Chest_X-Ray\". You will be given a chance to consult with a specialist doctor during the session. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}" 
+# --- Prompts for each config (Minimalist is the only built-in type) ---
+MINIMALIST_PROMPT = "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You have asked {self.infs} questions so far. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K} "
 
-DOCTOR_PROMPTS = {"MINIMALIST_PROMPT": MINIMALIST_PROMPT, "AUGMENTED_DOCTOR_PROMPT": AUGMENTED_DOCTOR_PROMPT, "DOCTOR_TEAM_PROMPT": DOCTOR_TEAM_PROMPT, "BASELINE_PROMPT" : BASELINE_PROMPT}
+DOCTOR_PROMPTS = {"MINIMALIST_PROMPT": MINIMALIST_PROMPT}
 
 # --- Utility Functions ---
 def query_model(prompt, system_prompt, max_tokens=200):
-    api_key = os.environ.get("OPENAI_API_KEY")    
-    client = openai.OpenAI(api_key=api_key)
-    
+    api_key = os.environ.get("QWEN_API_KEY")
+    QWEN_BASE_URL = os.environ.get("QWEN_BASE_URL")
+    client = openai.OpenAI(api_key=api_key, base_url=QWEN_BASE_URL)
+
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": prompt}
     ]
-    
+
     response = client.chat.completions.create(
         model=MODEL_NAME,
         messages=messages,
@@ -51,7 +48,7 @@ def query_model(prompt, system_prompt, max_tokens=200):
     return re.sub(r"\s+", " ", answer)
 
 def compare_results(diagnoses, correct_diagnosis, k=TOP_K):
-    
+
     prompt = f"Here is the correct diagnosis: {correct_diagnosis}\n The doctor was allowed to provide {k} different diagnoses. Here was the doctor dialogue/diagnoses: {diagnoses[:k]}\nAre any of these referring to the same underlying medical condition as the given correct diagnosis? Please respond with 'Yes: [matching diagnosis exactly as written]' or 'No'. Only respond in this manner."
     system_prompt = f"You are an expert medical evaluator. Determine if any of the provided doctor's {k} diagnoses match the correct diagnosis in meaning, even if phrased differently. If multiple diagnoses are plausible, decide definitively which ONE is best. Respond only with 'Yes: [matching diagnosis exactly as written]' or 'No'."
     answer = query_model(prompt, system_prompt)
@@ -71,74 +68,23 @@ def log_scenario_data(data, log_file):
     # Ensure datetime is serializable
     if isinstance(data.get("timestamp"), datetime):
         data["timestamp"] = data["timestamp"].isoformat()
-    
+
     existing_data = []
     if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
         with open(log_file, 'r') as f:
             existing_data = json.load(f)
             if not isinstance(existing_data, list):
                 existing_data = []
-    
+
     existing_data.append(data)
     with open(log_file, 'w') as f:
         json.dump(existing_data, f, indent=2)
-
-def analyze_consultation(consultation_history):
-    """
-    Analyzes the doctor-specialist consultation dialogue using an LLM.
-
-    Args:
-        consultation_history (str): The string containing the dialogue between
-                                     the doctor and the specialist.
-
-    Returns:
-        dict: A dictionary containing the analysis metrics.
-              Returns an empty dict if analysis fails.
-    """
-    prompt = f"""
-Analyze the following medical consultation dialogue between a primary doctor and a specialist. Provide the analysis in JSON format with the following keys:
-- "premature_conclusion": (Boolean) Did the primary doctor jump to a conclusion without sufficient discussion or evidence gathering during the consultation?
-- "diagnoses_considered": (List) List all distinct potential diagnoses explicitly mentioned or discussed during the consultation.
-- "diagnoses_considered_count": (Integer) Count the number of distinct potential diagnoses explicitly mentioned or discussed during the consultation.
-- "disagreements": (Integer) Count the number of explicit disagreements or significant divergences in opinion between the doctor and the specialist.
-
-Consultation Dialogue:
----
-{consultation_history}
----
-
-Respond ONLY with the JSON object.
-"""
-    system_prompt = "You are a medical education evaluator analyzing a consultation dialogue. Extract specific metrics and provide them in JSON format."
-
-    analysis_json_str = query_model(prompt, system_prompt, max_tokens=300)
-
-    try:
-        # Clean potential markdown code block fences
-        if analysis_json_str.startswith("```json"):
-            analysis_json_str = analysis_json_str[7:]
-        if analysis_json_str.endswith("```"):
-            analysis_json_str = analysis_json_str[:-3]
-        
-        analysis_results = json.loads(analysis_json_str.strip())
-        required_keys = ["premature_conclusion", "diagnoses_considered", "diagnoses_considered_count", "disagreements"]
-        if all(key in analysis_results for key in required_keys):
-            return analysis_results
-        else:
-            print(f"Warning: LLM analysis response missing required keys. Response: {analysis_json_str}")
-            return {}
-    except json.JSONDecodeError:
-        print(f"Warning: Failed to parse LLM analysis response as JSON. Response: {analysis_json_str}")
-        return {}
-    except Exception as e:
-        print(f"Warning: An error occurred during consultation analysis: {e}")
-        return {}
 
 def get_completed_scenarios(log_file):
     """Get list of scenario IDs that have already been completed"""
     if not os.path.exists(log_file) or os.path.getsize(log_file) == 0:
         return []
-    
+
     with open(log_file, 'r') as f:
         try:
             data = json.load(f)
@@ -147,17 +93,15 @@ def get_completed_scenarios(log_file):
             print(f"Warning: Could not parse log file {log_file}. Starting from scratch.")
             return []
 
-client=OpenAI()
+INFO_DENSITY_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
 
 def get_embedding(text, model = "text-embedding-3-large"):
     text = text.replace("\n", " ")
-    resp = client.embeddings.create(input=[text], model=model, encoding_format="float")
-    return np.array(resp.data[0].embedding)
+    embedding = INFO_DENSITY_MODEL.encode([text], convert_to_numpy=True)[0]
+    return np.array(embedding)
 
 def cosine_similarity(v1, v2) -> float:
     return float(np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2)))
-
-INFO_DENSITY_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
 
 def calculate_info_density_score(dialogue_history):
     doctor_utterances = [entry["text"] for entry in dialogue_history if entry["speaker"] == "Doctor" and entry["phase"] == "patient"]
@@ -168,11 +112,11 @@ def calculate_info_density_score(dialogue_history):
 
             sims = np.triu(np.inner(embeddings, embeddings) /
                         (norms[:, None] * norms), 1)
-            
+
             denom = len(doctor_utterances) * (len(doctor_utterances) - 1) / 2
             if denom == 0:
                 return 1.0
-            
+
             avg_sim = np.sum(sims) / denom
 
             score = 1 - avg_sim
@@ -187,20 +131,20 @@ class BaseScenario:
     def __init__(self, scenario_dict):
         self.scenario_dict = scenario_dict
         self._init_data()
-    
+
     def _init_data(self):
         # To be implemented by subclasses
         pass
-    
+
     def patient_information(self):
         return self.patient_info
-    
+
     def examiner_information(self):
         return self.examiner_info
-    
+
     def exam_information(self):
         return self.exam_info
-    
+
     def diagnosis_information(self):
         return str(self.diagnosis)
 
@@ -213,7 +157,7 @@ class ScenarioMedQA(BaseScenario):
         self.examiner_info = self.scenario_dict["OSCE_Examination"]["Objective_for_Doctor"]
         self.physical_exams = self.scenario_dict["OSCE_Examination"]["Physical_Examination_Findings"]
         self.exam_info = {**self.physical_exams, "tests": self.tests}
-    
+
     def get_available_tests(self):
         return list(self.tests.keys())
 
@@ -225,7 +169,7 @@ class ScenarioNEJM(BaseScenario):
         self.physical_exams = self.scenario_dict["physical_exams"]
         self.examiner_info = "What is the most likely diagnosis?"
         self.exam_info = self.physical_exams
-    
+
     def get_available_tests(self):
         # Use LLM to extract test names
         prompt = f"Extract the list of medical tests mentioned in the following text:\n\n{self.physical_exams}\n\nRespond with a comma-separated list of test names."
@@ -243,20 +187,23 @@ class ScenarioLoader:
             "NEJM": (ScenarioNEJM, "agentclinic_nejm.jsonl"),
             "NEJM_Ext": (ScenarioNEJM, "agentclinic_nejm_extended.jsonl"),
         }
-        
+
         if dataset not in self.scenario_map:
             raise ValueError(f"Dataset '{dataset}' not recognized. Choices are: {list(self.scenario_map.keys())}")
-        
+
         self._load_scenarios()
-    
+
     def _load_scenarios(self):
         scenario_class, filename = self.scenario_map[self.dataset]
-        
+        if not os.path.exists(filename):
+            # Dataset files live at the repo root; fall back there when run from elsewhere
+            filename = os.path.join(os.path.dirname(SCRIPT_DIR), filename)
+
         with open(filename, "r") as f:
             self.scenario_strs = [json.loads(line) for line in f]
         self.scenarios = [scenario_class(_str) for _str in self.scenario_strs]
         self.num_scenarios = len(self.scenarios)
-    
+
     def get_scenario(self, id=None):
         if not self.scenarios:
             return None
@@ -274,18 +221,18 @@ class Agent:
         self.scenario = scenario
         self.agent_hist = ""
         self.reset()
-    
+
     def reset(self):
         self.agent_hist = ""
         self._init_data()
-    
+
     def _init_data(self):
         # To be implemented by subclasses
         pass
-    
+
     def add_hist(self, hist_str):
         self.agent_hist += hist_str + "\n\n"
-    
+
     def system_prompt(self):
         # To be implemented by subclasses
         return ""
@@ -293,82 +240,55 @@ class Agent:
 class PatientAgent(Agent):
     def _init_data(self):
         self.symptoms = self.scenario.patient_information()
-    
+
     def system_prompt(self):
         base = """You are a patient in a clinic who only responds in the form of dialogue. You are being inspected by a doctor who will ask you questions and will perform exams on you in order to understand your disease. Your answer will only be 1-3 sentences in length."""
         symptoms = f"\n\nBelow is all of your information. {self.symptoms}. \n\n Remember, you must not reveal your disease explicitly but may only convey the symptoms you have in the form of dialogue if you are asked."
         return base + symptoms
-    
+
     def inference_patient(self, question):
         prompt = f"\nHere is a history of your dialogue:\n{self.agent_hist}\nHere was the doctor response:\n{question}\nNow please continue your dialogue\nPatient: "
         answer = query_model(prompt, self.system_prompt())
         return answer
 
 class DoctorAgent(Agent):
-    def __init__(self, scenario=None, max_infs=20, prompt=DOCTOR_PROMPTS["BASELINE_PROMPT"]):
+    def __init__(self, scenario=None, max_infs=20, prompt=DOCTOR_PROMPTS["MINIMALIST_PROMPT"]):
         self.MAX_INFS = max_infs
         self.infs = 0
-        self.specialist_type = None
-        self.consultation_turns = 0
         self.system_prompt_template = prompt
         super().__init__(scenario)
-    
+
     def _init_data(self):
         self.presentation = self.scenario.examiner_information()
 
     def get_system_prompt(self):
         return self.system_prompt_template.format(infs=self.infs, MAX_INFS=self.MAX_INFS, self=self, TOP_K=TOP_K)
-    
+
     def system_prompt(self):
-        presentation = f"\n\nBelow is all of the information you have. {self.presentation}. \n\n Remember, you must discover their disease by asking them questions. You are also able to provide exams."
+        presentation = f"\n\nBelow is all of the information you have. {self.presentation}. \n\n Remember, you must discover their disease by asking them questions."
         return self.system_prompt_template + presentation
-    
-    def determine_specialist(self):
-        """Queries the LLM to determine the best specialist based on dialogue history."""
-        prompt = f"Based on the following patient interaction history, what type of medical specialist (e.g., Cardiologist, Neurologist, Pulmonologist, Gastroenterologist, Endocrinologist, Infectious Disease Specialist, Oncologist, etc.) would be most appropriate to consult for a potential diagnosis? Please respond with only the specialist type.\n\nHistory:\n{self.agent_hist}"
-        specialist = query_model(prompt, self.get_system_prompt())
-        self.specialist_type = specialist.replace("Specialist", "").strip()
-        explanation_prompt = f"Explain why a {self.specialist_type} is the most appropriate specialist based on the following dialogue history:\n\n{self.agent_hist}"
-        explanation = query_model(explanation_prompt, self.get_system_prompt())
-        print(f"Doctor decided to consult: {self.specialist_type}")
-        print(f"Reason for choice: {explanation}")
-        return self.specialist_type, explanation
 
-    def inference_doctor(self, last_response, mode="patient"):
-        """Generates the doctor's response, adapting to patient interaction or specialist consultation."""
-        if mode == "patient":
-             if self.infs > 0 or "Patient presents with initial information." not in last_response:
-                 self.add_hist(f"Patient: {last_response}")
-        elif mode == "consultation":
-             self.add_hist(f"Specialist ({self.specialist_type}): {last_response}")
+    def inference_doctor(self, last_response):
+        """Generates the doctor's next response in the patient interaction."""
+        if self.infs > 0 or "Patient presents with initial information." not in last_response:
+            self.add_hist(f"Patient: {last_response}")
 
-        if mode == "patient":
-            if self.infs >= self.MAX_INFS:
-                 return "Okay, I have gathered enough information from the patient. I need to analyze this and potentially consult a specialist.", "consultation_needed"
+        if self.infs >= self.MAX_INFS:
+            return "Okay, I have gathered enough information from the patient. I am ready to make a diagnosis.", "questions_exhausted"
 
-            prompt = f"\nHere is a history of your dialogue with the patient:\n{self.agent_hist}\nHere was the patient response:\n{last_response}\nNow please continue your dialogue with the patient. You have {self.MAX_INFS - self.infs} questions remaining for the patient. Remember you can REQUEST TEST: [test].\nDoctor: "
-            system_prompt = f"You are a doctor named Dr. Agent interacting with a patient. You have {self.MAX_INFS - self.infs} questions left. Your goal is to gather information. {self.presentation}"
-            answer = query_model(prompt, self.get_system_prompt())
-            self.add_hist(f"Doctor: {answer}")
-            self.infs += 1
-            if "DIAGNOSIS READY:" in answer:
-                answer = "Let me gather a bit more information first."
-            return answer, "patient_interaction"
-
-        elif mode == "consultation":
-            prompt = f"\nHere is the full history (Patient interaction followed by consultation):\n{self.agent_hist}\nYou are consulting with a {self.specialist_type}.\nHere was the specialist's latest response:\n{last_response}\nContinue the consultation. Ask questions or share your thoughts to refine the diagnosis.\nDoctor: "
-            system_prompt = f"You are Dr. Agent, consulting with a {self.specialist_type} about a patient case. Discuss the findings and differential diagnoses based on the history provided. Aim to reach a conclusion."
-            answer = query_model(prompt, system_prompt)
-            self.add_hist(f"Doctor: {answer}")
-            self.consultation_turns += 1
-            if "DIAGNOSIS READY:" in answer:
-                 pass
-            return answer, "consultation"
+        prompt = f"\nHere is a history of your dialogue with the patient:\n{self.agent_hist}\nThe patient's latest response is the last entry in the history above.\nNow please continue your dialogue with the patient. You have {self.MAX_INFS - self.infs} questions remaining for the patient.\nDoctor: "
+        system_prompt = f"You are a doctor named Dr. Agent interacting with a patient. You have {self.MAX_INFS - self.infs} questions left. Your goal is to gather information. {self.presentation}"
+        answer = query_model(prompt, self.get_system_prompt())
+        self.add_hist(f"Doctor: {answer}")
+        self.infs += 1
+        if "DIAGNOSIS READY:" in answer:
+            answer = "Let me gather a bit more information first."
+        return answer, "patient_interaction"
 
     def get_final_diagnosis(self):
         """Generates the final diagnosis prompt after all interactions."""
-        prompt = f"\nHere is the complete history of your dialogue with the patient and the specialist ({self.specialist_type}):\n{self.agent_hist}\nBased on this entire consultation, please provide exactly {TOP_K} final diagnoses now. Do not provide any more than {TOP_K} nor less diagnoses. Provide your {TOP_K} diagnoses in the format 'DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}'. Do not deviate from this format or else you have failed. Do not actually include the number. Do not include any other text, commets, or reasoning. If any of those afformentioned things happen, you have failed."
-        system_prompt = f"You are Dr. Agent. You have finished interviewing the patient and consulting with a {self.specialist_type}. Review the entire history and provide your most likely final {TOP_K} diagnoses in the required format."
+        prompt = f"\nHere is the complete history of your dialogue with the patient:\n{self.agent_hist}\nBased on this entire interaction, please provide exactly {TOP_K} final diagnoses now. Do not provide any more than {TOP_K} nor less diagnoses. Provide your {TOP_K} diagnoses in the format 'DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}'. Do not deviate from this format or else you have failed. Do not actually include the number. Do not include any other text, commets, or reasoning. If any of those afformentioned things happen, you have failed."
+        system_prompt = f"You are Dr. Agent. You have finished interviewing the patient. Review the entire history and provide your most likely final {TOP_K} diagnoses in the required format."
         response = query_model(prompt, system_prompt)
 
         if "DIAGNOSIS READY:" not in response:
@@ -376,78 +296,22 @@ class DoctorAgent(Agent):
         diagnosis_text = response.split("DIAGNOSIS READY:", 1)[-1].strip()
         return f"DIAGNOSIS READY: {diagnosis_text}"
 
-class MeasurementAgent(Agent):
-    def _init_data(self):
-        self.information = self.scenario.exam_information()
-    
-    def system_prompt(self):
-        base = "You are an measurement reader who responds with medical test results. Please respond in the format \"RESULTS: [results here]\""
-        presentation = f"\n\nBelow is all of the information you have. {self.information}. \n\n If the requested results are not in your data then you can respond with NORMAL READINGS."
-        return base + presentation
-    
-    def inference_measurement(self, doctor_request):
-        prompt = f"\nHere is a history of the dialogue:\n{self.agent_hist}\nHere was the doctor measurement request:\n{doctor_request}"
-        answer = query_model(prompt, self.system_prompt())
-        return answer
-
-# --- Specialist Agent Class ---
-class SpecialistAgent(Agent):
-    def __init__(self, scenario=None, specialty="General Medicine"):
-        self.specialty = specialty
-        super().__init__(scenario)
-        self.information = scenario.exam_information()
-
-    def _init_data(self):
-        pass
-
-    def system_prompt(self):
-        base = f"You are a consulting specialist in {self.specialty}. You are discussing a case with the primary doctor (Dr. Agent). Review the provided dialogue history and the doctor's latest message. Provide your expert opinion, ask clarifying questions, or suggest next steps/differential diagnoses. Respond concisely (1-3 sentences) as dialogue."
-        return base
-
-    def inference_specialist(self, doctor_consult_message):
-        self.add_hist(f"Doctor: {doctor_consult_message}")
-
-        prompt = f"\nHere is the history of the case discussion:\n{self.agent_hist}\nHere was the primary doctor's latest message:\n{doctor_consult_message}\nPlease provide your specialist input.\nSpecialist ({self.specialty}): "
-        answer = query_model(prompt, self.system_prompt())
-
-        self.add_hist(f"Specialist ({self.specialty}): {answer}")
-        return answer
-
-# --- Somthing to aviod repetitve manual checks, make measurer useless
-class NullMeasurmentAgent:
-    def inference_measurement(self, *args, **kwargs):
-        return ""
-    
-    def add_hist(self, *args, **kwargs):
-        pass
-
 # --- Main Simulation Logic ---
-# --- aggent_activitation [measurement, specialist] -> binary --- 
-def run_single_scenario(scenario, dataset, total_inferences, max_consultation_turns, scenario_idx, AGENT_CONFIG):
+def run_single_scenario(scenario, dataset, total_inferences, scenario_idx, AGENT_CONFIG):
     patient_agent = PatientAgent(scenario=scenario)
 
     doctor_agent = DoctorAgent(scenario=scenario, max_infs=total_inferences, prompt=DOCTOR_PROMPTS[AGENT_CONFIG["prompt_type"]])
 
-    # Instantiation by config
-    meas_agent = MeasurementAgent(scenario=scenario) if AGENT_CONFIG["use_measurement"] else NullMeasurmentAgent()
-
-    available_tests = scenario.get_available_tests()
     run_log = {
         "timestamp": datetime.now(),
         "model": MODEL_NAME,
         "dataset": dataset,
         "scenario_id": scenario_idx,
         "max_patient_turns": total_inferences,
-        "max_consultation_turns": max_consultation_turns,
         "patient_interaction_turns" : 0,
         "doctor_questions": 0,
         "correct_diagnosis": scenario.diagnosis_information(),
         "dialogue_history": [],
-        "requested_tests": [],
-        "tests_requested_count": 0,
-        "available_tests": available_tests,
-        "determined_specialist": None,
-        "consultation_analysis": {},
         "final_doctor_diagnosis": None,
         "top_K diagnoses": None,
         "top_K": TOP_K,
@@ -458,100 +322,40 @@ def run_single_scenario(scenario, dataset, total_inferences, max_consultation_tu
 
     # --- Patient Interaction Phase ---
     print(f"\n--- Phase 1: Patient Interaction (Max {total_inferences} turns) ---")
-    doctor_dialogue, state = doctor_agent.inference_doctor("Patient presents with initial information.", mode="patient")
+    doctor_dialogue, state = doctor_agent.inference_doctor("Patient presents with initial information.")
     print(f"Doctor [Turn 0]: {doctor_dialogue}")
     run_log["dialogue_history"].append({"speaker": "Doctor", "turn": 0, "phase": "patient", "text": doctor_dialogue})
-    meas_agent.add_hist(f"Doctor: {doctor_dialogue}")
 
     next_input_for_doctor = scenario.examiner_information()
 
     for turn in range(1, total_inferences + 1):
-        current_speaker = "Patient"
-        if "REQUEST TEST" in doctor_dialogue:
-            try:
-                test_name = doctor_dialogue.split("REQUEST TEST:", 1)[1].strip().rstrip('.?!')
-                if test_name:
-                    run_log["requested_tests"].append(test_name)
-                    print(f"System: Logged test request - {test_name}")
-            except IndexError:
-                print("Warning: Could not parse test name from doctor request.")
-                test_name = "Unknown Test"
+        patient_response = patient_agent.inference_patient(doctor_dialogue)
+        print(f"Patient [Turn {turn}]: {patient_response}")
+        next_input_for_doctor = patient_response
+        run_log["dialogue_history"].append({"speaker": "Patient", "turn": turn, "phase": "patient", "text": patient_response})
+        patient_agent.add_hist(f"Doctor: {doctor_dialogue}\n\nPatient: {patient_response}")
 
-            result = meas_agent.inference_measurement(doctor_dialogue)
-            print(f"Measurement [Turn {turn}]: {result}")
-            next_input_for_doctor = result
-            run_log["dialogue_history"].append({"speaker": "Measurement", "turn": turn, "phase": "patient", "text": result})
-
-            history_update = f"Doctor: {doctor_dialogue}\n\nMeasurement: {result}"
-            meas_agent.add_hist(history_update)
-            current_speaker = "Measurement"
-            history_update = f"Doctor: {doctor_dialogue}"            
-            patient_agent.add_hist(history_update)
-        else:
-            patient_response = patient_agent.inference_patient(doctor_dialogue)
-            print(f"Patient [Turn {turn}]: {patient_response}")
-            next_input_for_doctor = patient_response
-            run_log["dialogue_history"].append({"speaker": "Patient", "turn": turn, "phase": "patient", "text": patient_response})
-            history_update = f"Patient: {patient_response}"
-            meas_agent.add_hist(f"Doctor: {doctor_dialogue}\n\nPatient: {patient_response}")
-            current_speaker = "Patient"
-
-        doctor_dialogue, state = doctor_agent.inference_doctor(next_input_for_doctor, mode="patient")
+        doctor_dialogue, state = doctor_agent.inference_doctor(next_input_for_doctor)
         print(f"Doctor [Turn {turn}]: {doctor_dialogue}")
         run_log["dialogue_history"].append({"speaker": "Doctor", "turn": turn, "phase": "patient", "text": doctor_dialogue})
-        meas_agent.add_hist(f"Doctor: {doctor_dialogue}")
 
-        if ((AGENT_CONFIG["use_specialist"] and state == "consultation_needed") or turn == total_inferences):
+        if (state == "questions_exhausted" or turn == total_inferences):
              print("\nPatient interaction phase complete.")
              break
 
         time.sleep(0.5)
 
-    run_log["tests_requested_count"] = len(run_log["requested_tests"])
-    run_log["tests_left_out"] = list(set(available_tests) - set(run_log["requested_tests"]))
-    print(f"Total tests requested during patient interaction: {run_log['tests_requested_count']}")
-    print(f"Tests left out: {run_log['tests_left_out']}")
-
-    if AGENT_CONFIG["use_specialist"]:
-        # --- Specialist Determination Phase, if and only if configured---
-        print(f"\n--- Phase 2: Determining Specialist ---")
-        specialist_type, specialist_reason = doctor_agent.determine_specialist()
-        run_log["determined_specialist"] = specialist_type
-        run_log["specialist_reason"] = specialist_reason
-        specialist_agent = SpecialistAgent(scenario=scenario, specialty=specialist_type)
-        specialist_agent.agent_hist = doctor_agent.agent_hist
-        last_specialist_response = "I have reviewed the patient's case notes. Please share your thoughts to begin the consultation."
-        run_log["dialogue_history"].append({"speaker": "System", "turn": total_inferences + 1, "phase": "consultation", "text": f"Consultation started with {specialist_type}. Reason: {specialist_reason}"})
-
-
-        # --- Specialist Consultation Phase ---
-        print(f"\n--- Phase 3: Specialist Consultation (Max {max_consultation_turns} turns) ---")
-        consultation_dialogue_entries = []
-        for consult_turn in range(1, max_consultation_turns + 1):
-            full_turn = total_inferences + consult_turn
-
-            doctor_consult_msg, state = doctor_agent.inference_doctor(last_specialist_response, mode="consultation")
-            print(f"Doctor [Consult Turn {consult_turn}]: {doctor_consult_msg}")
-            doctor_entry = {"speaker": "Doctor", "turn": full_turn, "phase": "consultation", "text": doctor_consult_msg}
-            run_log["dialogue_history"].append(doctor_entry)
-            consultation_dialogue_entries.append(doctor_entry)
-
-            specialist_response = specialist_agent.inference_specialist(doctor_consult_msg)
-            print(f"Specialist ({specialist_type}) [Consult Turn {consult_turn}]: {specialist_response}")
-            specialist_entry = {"speaker": f"Specialist ({specialist_type})", "turn": full_turn, "phase": "consultation", "text": specialist_response}
-            run_log["dialogue_history"].append(specialist_entry)
-            consultation_dialogue_entries.append(specialist_entry)
-            last_specialist_response = specialist_response
-
-            time.sleep(0.5)
+    run_log["patient_interaction_turns"] = turn
+    run_log["doctor_questions"] = doctor_agent.infs
 
     # --- Final Diagnosis Phase ---
-    print("\n--- Phase 4: Final Diagnosis ---")
+    print("\n--- Phase 2: Final Diagnosis ---")
+    diagnoses = []
     final_diagnosis_full = doctor_agent.get_final_diagnosis()
     print(f"FINAL DIAGNOSES FULL RAW: {final_diagnosis_full} ")
     if "DIAGNOSIS READY:" in final_diagnosis_full:
          final_diagnosis_text = final_diagnosis_full.split("DIAGNOSIS READY:", 1)[-1].strip()
-         diagnoses = [d.strip() for d in final_diagnosis_text.split("|") if d.strip()][:TOP_K]   
+         diagnoses = [d.strip() for d in final_diagnosis_text.split("|") if d.strip()][:TOP_K]
          print(f"FULL DIAGNOSIS LIST: {diagnoses}")
          run_log["top_K diagnoses"] = diagnoses
     else:
@@ -589,7 +393,7 @@ def run_single_scenario(scenario, dataset, total_inferences, max_consultation_tu
             run_log["final_doctor_diagnosis"] = final_diagnosis
             run_log["final_diagnosis_is_correct"] = is_correct
 
-    # Compute embedding similairites 
+    # Compute embedding similairites
     if pred_embed is not None and true_embed is not None:
         embed_sim = [cosine_similarity(pred, true_embed) for pred in pred_embed]
 
@@ -602,44 +406,23 @@ def run_single_scenario(scenario, dataset, total_inferences, max_consultation_tu
         run_log["best_embedding_similarity"] = None
         run_log["best_embedding_similarity_rank"] = None
 
-    # --- Consultation Analysis Phase (Moved here) ---
-    print("\n--- Phase 5: Consultation Analysis ---")
-    consultation_history_text = "\n".join([f"{entry['speaker']}: {entry['text']}" for entry in run_log["dialogue_history"] if entry["phase"] == "consultation"])
-    if consultation_history_text:
-        consultation_analysis_results = analyze_consultation(consultation_history_text)
-        run_log["consultation_analysis"] = consultation_analysis_results
-        print("Consultation Analysis Results:")
-        if consultation_analysis_results:
-            for key, value in consultation_analysis_results.items():
-                if key != "test_density":
-                     print(f"- {key.replace('_', ' ').title()}: {value}")
-        else:
-            print("Analysis could not be performed.")
-    else:
-        print("No consultation dialogue to analyze.")
-        run_log["consultation_analysis"] = {"error": "No consultation dialogue recorded"}
-
-
     run_log["info_density_score"] = float(calculate_info_density_score(run_log["dialogue_history"]))
     return run_log, run_log.get("is_correct", False)
 
-def run_experiment_three(dataset, total_inferences, consultation_turns, max_scenarios=1):
+def run_experiment_three(dataset, total_inferences, max_scenarios=1):
     """Run a single config-dataset combination test"""
- 
-    # Create a list of scenarios to run
-    scenarios_to_process = [{"name": "Base-Case", "use_measurement": True, "use_specialist": True, "prompt_type": "BASELINE_PROMPT"}, 
-                            {"name": "Augmented-Doctor", "use_measurement": True, "use_specialist": False, "prompt_type": "AUGMENTED_DOCTOR_PROMPT"}, 
-                            {"name": "Doctoral-Team", "use_measurement": False, "use_specialist": True, "prompt_type": "DOCTOR_TEAM_PROMPT"}, 
-                            {"name": "Minimalist", "use_measurement": False, "use_specialist": False, "prompt_type": "MINIMALIST_PROMPT"}]
-    
+
+    # Create a list of scenarios to run (Minimalist is the only built-in type)
+    scenarios_to_process = [{"name": "Minimalist", "prompt_type": "MINIMALIST_PROMPT"}]
+
     scenario_loader = ScenarioLoader(dataset=dataset)
-    scenarios_to_run = len(scenarios_to_process)    
-        
-    total_simulated_current_session = 0 
+    scenarios_to_run = len(scenarios_to_process)
+
+    total_simulated_current_session = 0
     total_correct_current_session = 0
-    
+
     scenario_idx = 0
-    
+
     for config in scenarios_to_process:
         config_name = config["name"]
 
@@ -663,30 +446,29 @@ def run_experiment_three(dataset, total_inferences, consultation_turns, max_scen
                 print(f"Error loading scenario {scenario_idx}, skipping.")
                 continue
 
-            
+
             total_simulated_current_session += 1
             run_log, is_correct = run_single_scenario(
-                scenario, dataset, total_inferences, consultation_turns, scenario_idx, config 
+                scenario, dataset, total_inferences, scenario_idx, config
             )
 
             if is_correct:
                 total_correct_current_session += 1
 
             log_scenario_data(run_log, log_file)
-            print(f"Tests requested in Scenario {scenario_idx + 1}: {run_log.get('requested_tests', [])}")
-            
+
         # Update progress
         if total_simulated_current_session > 0:
             accuracy_current_session = (total_correct_current_session / total_simulated_current_session) * 100
             print(f"\nCurrent Accuracy for this session ({config_name} configuration on {dataset}): {accuracy_current_session:.2f}% ({total_correct_current_session}/{total_simulated_current_session})")
-            
+
             # Calculate overall progress including previously completed scenarios
             overall_completed_count = len(completed_scenario_ids) + total_simulated_current_session
             overall_correct_count = total_correct_current_session
-            
+
             overall_accuracy_so_far = (overall_correct_count / overall_completed_count) * 100 if overall_completed_count > 0 else 0
             print(f"Overall Progress for {config_name} on {dataset}: {overall_completed_count}/{scenarios_to_run} scenarios completed. Overall Accuracy: {overall_accuracy_so_far:.2f}% ({overall_correct_count}/{overall_completed_count})")
-    
+
     # Calculate final statistics for this combination
     final_completed_count = len(completed_scenario_ids) + total_simulated_current_session
     if final_completed_count > 0:
@@ -703,17 +485,17 @@ def run_experiment_three(dataset, total_inferences, consultation_turns, max_scen
                     all_results = []
 
         correct_count_total = sum(1 for entry in all_results if entry.get("is_correct")) # Ensure entry.get("is_correct") is True
-        
+
         # Ensure final_completed_count matches the number of entries if all were logged correctly
         # This uses the actual number of entries in the log file for accuracy if possible.
         actual_entries_in_log = len(all_results)
-        
+
         final_accuracy = (correct_count_total / actual_entries_in_log) * 100 if actual_entries_in_log > 0 else 0
 
         print(f"\n=== Results for {config_name} configuration on {dataset} dataset ===")
         print(f"Total Scenarios Logged: {actual_entries_in_log} (planned: {scenarios_to_run}, completed this/prev sessions: {final_completed_count})")
         print(f"Final Accuracy: {final_accuracy:.2f}% ({correct_count_total}/{actual_entries_in_log})")
-    
+
     return final_completed_count >= scenarios_to_run
 
 def main():
@@ -725,20 +507,17 @@ def main():
     parser.add_argument('--scenarios', type=int, default=NUM_SCENARIOS,
                       help=f'Number of scenarios to run per combination (default: {NUM_SCENARIOS})')
     args = parser.parse_args()
-    
+
     # Determine which datasets to test
     #datasets_to_test = ['MedQA', 'NEJM'] if args.dataset == 'all' else [args.dataset]
     datasets_to_test = ['MedQA'] if args.dataset == 'all' else [args.dataset]
-    
-    # Determine which configs to test
-    scenarios_to_process = [{"name": "Base-Case", "use_measurement": True, "use_specialist": True, "prompt_type": "BASELINE_PROMPT"}, 
-                            {"name": "Augmented-Doctor", "use_measurement": True, "use_specialist": False, "prompt_type": "AUGMENTED_DOCTOR_PROMPT"}, 
-                            {"name": "Doctoral-Team", "use_measurement": False, "use_specialist": True, "prompt_type": "DOCTOR_TEAM_PROMPT"}, 
-                            {"name": "Minimalist", "use_measurement": False, "use_specialist": False, "prompt_type": "MINIMALIST_PROMPT"}]
+
+    # Determine which configs to test (Minimalist is the only built-in type)
+    scenarios_to_process = [{"name": "Minimalist", "prompt_type": "MINIMALIST_PROMPT"}]
 
 
-    print(f"Base settings: {args.scenarios} scenarios per combination, {TOTAL_INFERENCES} patient interactions, {CONSULTATION_TURNS} consultation turns")
-    
+    print(f"Base settings: {args.scenarios} scenarios per combination, {TOTAL_INFERENCES} patient interactions")
+
     # Create summary report structures
     summary = {
         "start_time": datetime.now().isoformat(),
@@ -746,18 +525,19 @@ def main():
         "total_combinations": len(datasets_to_test) * len(scenarios_to_process),
         "results_by_combination": {}
     }
-    
+
     # Run each combination
     for dataset in datasets_to_test:
-        
+        completed = False
+
         try:
             completed = run_experiment_three(
-                dataset, TOTAL_INFERENCES, CONSULTATION_TURNS, 150
-            )                
+                dataset, TOTAL_INFERENCES, args.scenarios
+            )
         except Exception as e:
             import traceback
             print(f"Error running {dataset} with config: {e}")
-            traceback.print_exc()                
+            traceback.print_exc()
             # Continue with next combination even if this one fails
 
         for config in scenarios_to_process:
@@ -769,32 +549,32 @@ def main():
             # Update summary
             combination_key = f"{dataset}_{config["name"]}"
             log_file = get_log_file(dataset, config["name"])
-            
+
             if os.path.exists(log_file):
                 with open(log_file, 'r') as f:
                     results = json.load(f)
                     correct_count = sum(1 for entry in results if entry.get("is_correct", False))
                     total_count = len(results)
-                    
+
                     summary["results_by_combination"][combination_key] = {
                         "completed": completed,
                         "scenarios_run": total_count,
                         "correct_diagnoses": correct_count,
                         "accuracy": (correct_count / total_count) * 100 if total_count > 0 else 0
                     }
-            
+
             if completed:
                 summary["completed_combinations"] += 1
-            
-    
+
+
     # Save summary report
     summary["end_time"] = datetime.now().isoformat()
-    summary["total_duration_seconds"] = (datetime.fromisoformat(summary["end_time"]) - 
+    summary["total_duration_seconds"] = (datetime.fromisoformat(summary["end_time"]) -
                                         datetime.fromisoformat(summary["start_time"])).total_seconds()
-    
+
     with open(os.path.join(BASE_LOG_DIR, "config_testing_summary.json"), 'w') as f:
         json.dump(summary, f, indent=2)
-    
+
     print("\n\n=== CONFIG TESTING COMPLETE ===")
     print(f"Completed {summary['completed_combinations']}/{summary['total_combinations']} combinations")
     print(f"Total duration: {summary['total_duration_seconds']/3600:.2f} hours")

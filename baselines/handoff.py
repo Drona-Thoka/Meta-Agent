@@ -77,7 +77,7 @@ def compare_results(diagnoses, correct_diagnosis, k=TOP_K):
 def get_log_file(dataset, config_name = ""):
     """Create a log file name based on dataset"""
     os.makedirs(BASE_LOG_DIR, exist_ok=True)
-    return os.path.join(BASE_LOG_DIR, f"{dataset}_Dynamic_log.json")
+    return os.path.join(BASE_LOG_DIR, f"{dataset}_handoff_log.json")
 
 def log_scenario_data(data, log_file):
     """Log data to a specific log file"""
@@ -268,7 +268,10 @@ class ScenarioLoader:
     
     def _load_scenarios(self):
         scenario_class, filename = self.scenario_map[self.dataset]
-        
+        if not os.path.exists(filename):
+            # Dataset files live at the repo root; fall back there when run from elsewhere
+            filename = os.path.join(os.path.dirname(SCRIPT_DIR), filename)
+
         with open(filename, "r") as f:
             self.scenario_strs = [json.loads(line) for line in f]
         self.scenarios = [scenario_class(_str) for _str in self.scenario_strs]
@@ -364,7 +367,7 @@ class DoctorAgent(Agent):
             if self.infs >= self.MAX_INFS:
                  return "Okay, I have gathered enough information from the patient. I need to analyze this and potentially consult a specialist.", "consultation_needed"
             
-            prompt = f"\nHere is a history of your dialogue with the patient: {self.agent_hist} along with the history from the previous primary doctor if applicable there have been {doctors_switched} doctors who have worked on this case prior (ignore if 0):\nHere was the patient response:\n{last_response}\nNow please continue your dialogue with the patient. You have {self.MAX_INFS - self.infs} questions remaining for the patient. Use your expertise as a {self.current_speciality} to narrow down the diagnosis. Reminder to consider {self.agent_hist} carefully. Remember you can REQUEST TEST: [test].\nDoctor: " 
+            prompt = f"\nHere is a history of your dialogue with the patient: {self.agent_hist} along with the history from the previous primary doctor if applicable there have been {doctors_switched} doctors who have worked on this case prior (ignore if 0):\nThe patient's latest response is the last entry in the history above.\nNow please continue your dialogue with the patient. You have {self.MAX_INFS - self.infs} questions remaining for the patient. Use your expertise as a {self.current_speciality} to narrow down the diagnosis. Reminder to consider the history above carefully. Remember you can REQUEST TEST: [test].\nDoctor: "
             
             if doctors_switched >= SWITCH_CAP-1:
                 prompt += f"WARNING you are the last doctor, you CANNOT do a handoff, so get to a diagnosis within {self.MAX_INFS - self.infs}" 
@@ -378,7 +381,7 @@ class DoctorAgent(Agent):
             return answer, "patient_interaction"
 
         elif mode == "consultation":
-            prompt = f"\nHere is the full history (Patient interaction, {doctors_switched} previous doctor Interactions if not 0, followed by consultation):\n{self.agent_hist}\nYou are a doctor of speciality: {self.current_speciality} consulting with a {self.specialist_type}.\nHere was the specialist's latest response:\n{last_response}\nContinue the consultation using your expertise as a {self.current_speciality} specialist. Ask questions or share your thoughts to refine the diagnosis.\nDoctor: "
+            prompt = f"\nHere is the full history (Patient interaction, {doctors_switched} previous doctor Interactions if not 0, followed by consultation):\n{self.agent_hist}\nYou are a doctor of speciality: {self.current_speciality} consulting with a {self.specialist_type}.\nThe specialist's latest response is the last entry in the history above.\nContinue the consultation using your expertise as a {self.current_speciality} specialist. Ask questions or share your thoughts to refine the diagnosis.\nDoctor: "
             system_prompt = f"You are Dr. Agent of speciality: {self.current_speciality}, consulting with a {self.specialist_type} about a patient case. Discuss the findings and differential diagnoses based on the history provided and your experience as a practitioner of {self.current_speciality}. Aim to reach a conclusion."
             answer = query_model(prompt, system_prompt)
             self.add_hist(f"Doctor: {answer}")
@@ -459,7 +462,7 @@ class SpecialistAgent(Agent):
     def inference_specialist(self, doctor_consult_message):
         self.add_hist(f"Doctor: {doctor_consult_message}")
 
-        prompt = f"\nHere is the history of the case discussion:\n{self.agent_hist}\nHere was the primary doctor's latest message:\n{doctor_consult_message}\nPlease provide your specialist input.\nSpecialist ({self.specialty}): "
+        prompt = f"\nHere is the history of the case discussion:\n{self.agent_hist}\nThe primary doctor's latest message is the last entry in the history above.\nPlease provide your specialist input.\nSpecialist ({self.specialty}): "
         answer = query_model(prompt, self.system_prompt())
 
         self.add_hist(f"Specialist ({self.specialty}): {answer}")
@@ -798,8 +801,8 @@ def main():
     args = parser.parse_args()
     
     # Determine which datasets to test
-    #datasets_to_test = ['MedQA', 'NEJM'] if args.dataset == 'all' else [args.dataset]
-    datasets_to_test = ['MedQA'] if args.dataset == 'all' else [args.dataset]
+    datasets_to_test = ['MedQA', 'NEJM'] if args.dataset == 'all' else [args.dataset]
+    #datasets_to_test = ['MedQA'] if args.dataset == 'all' else [args.dataset]
 
     #print(f"Base settings: {args.scenarios} scenarios per combination, {TOTAL_INFERENCES} patient interactions, {CONSULTATION_TURNS} consultation turns")
     
@@ -816,7 +819,7 @@ def main():
         
         try:
             completed = run_dynamic_experiment(
-                dataset, TOTAL_INFERENCES, CONSULTATION_TURNS, 150
+                dataset, TOTAL_INFERENCES, CONSULTATION_TURNS, args.scenarios
             )                
         except Exception as e:
             import traceback
