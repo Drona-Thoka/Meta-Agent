@@ -1,0 +1,928 @@
+import openai, re, random, time, json, os
+from datetime import datetime
+import argparse
+import glob
+from dotenv import load_dotenv
+import os
+import numpy as np
+from openai import OpenAI
+from sentence_transformers import SentenceTransformer
+
+
+load_dotenv()
+
+# --- Constants ---
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_LOG_DIR = os.path.join(SCRIPT_DIR, "logs")
+MODEL_NAME = os.environ.get("MODEL_NAME")
+
+# --- Simulation Configuration Constants + Metrics---
+AGENT_DATASET = "MedQA"
+NUM_SCENARIOS = 324   # Minimum 50 scenarios per dataset combo
+TOTAL_INFERENCES = 10
+CONSULTATION_TURNS = 5
+
+NUM_DOCTORS = 2
+NUM_TIEBREAKER = 1
+TEMP_DIFFERENCE = 0.65
+
+# One independent doctor per temperature. Doctor 1 is conservative (0.05),
+# each subsequent doctor is TEMP_DIFFERENCE hotter, capped at 1.0.
+TEMP_LIST = []
+for i in range(NUM_DOCTORS):
+    temp = 0.05 + TEMP_DIFFERENCE * i
+    if temp > 1.0:
+        break
+    TEMP_LIST.append(round(temp, 2))
+
+
+K_Values = [1,3,5,7] # Can be any natural number
+TOP_K = max(K_Values)
+
+# --- Prompts ---
+PROMPTS = {
+        "TIEBREAKER_PROMPT": f"You are a medical decision making Agent who must chose between {NUM_DOCTORS} doctors' diagnoses. Both doctors have ranked {TOP_K} differenent diagnoses with you after an interview with the patient and relevant medical specialist. Your task is to be the 3rd vote in a decision between both doctors diagnoses list, based on your expert judgement and each doctor's reasonings. You must pick a side. Doctor 1, Doctor 2, ... and Doctor{NUM_DOCTORS} will make themselves known, cast your vote as the number doctor you agree with. For example: if you agree with Doctor 2, simply say '2'. Do not at all deviate from this format. If you deviate from this format, you have failed.",
+        "BASE_LINE_PROMPT" : "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You have asked {self.infs} questions so far. You can request test results using the format \"REQUEST TEST: [test]\". For example, \"REQUEST TEST: Chest_X-Ray\". You will be given a chance to consult with a specialist doctor during the session. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}"
+}
+
+debugg_log = {}
+
+
+# --- Utility Functions ---
+def debug_log(log):
+    with open(os.path.join(BASE_LOG_DIR, "redundant_debug.json"), "w") as f:
+        json.dump(log, f, indent=2)
+
+def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
+    api_key = os.environ.get("QWEN_API_KEY")
+    QWEN_BASE_URL = os.environ.get("QWEN_BASE_URL")
+    client = openai.OpenAI(api_key=api_key, base_url=QWEN_BASE_URL)
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": prompt}
+    ]
+
+    response = client.chat.completions.create(
+        model=MODEL_NAME,
+        messages=messages,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+    answer = response.choices[0].message.content.strip()
+    return re.sub(r"\s+", " ", answer)
+
+def compare_results(diagnoses, correct_diagnosis, k=TOP_K):
+
+    prompt = f"Here is the correct diagnosis: {correct_diagnosis}\n The doctor was allowed to provide {k} different diagnoses. Here was the doctor dialogue/diagnoses: {diagnoses[:k]}\nAre any of these referring to the same underlying medical condition as the given correct diagnosis? Please respond with 'Yes: [matching diagnosis exactly as written]' or 'No'. Only respond in this manner."
+    system_prompt = f"You are an expert medical evaluator. Determine if any of the provided doctor's {k} diagnoses match the correct diagnosis in meaning, even if phrased differently. If multiple diagnoses are plausible, decide definitively which ONE is best. Respond only with 'Yes: [matching diagnosis exactly as written]' or 'No'."
+    answer = query_model(prompt, system_prompt)
+
+    if answer.lower().startswith("yes:"):
+        matched_diag = answer.split(":", 1)[-1].strip()
+        return True, matched_diag
+
+    return False, None
+
+def get_log_file(dataset, config_name = ""):
+    """Create a log file name based on dataset"""
+    os.makedirs(BASE_LOG_DIR, exist_ok=True)
+    return os.path.join(BASE_LOG_DIR, f"{dataset}_redundant_log.json")
+
+def log_scenario_data(data, log_file):
+    """Log data to a specific log file"""
+    # Ensure datetime is serializable
+    if isinstance(data.get("timestamp"), datetime):
+        data["timestamp"] = data["timestamp"].isoformat()
+
+    existing_data = []
+    if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
+        with open(log_file, 'r') as f:
+            existing_data = json.load(f)
+            if not isinstance(existing_data, list):
+                existing_data = []
+
+    existing_data.append(data)
+    with open(log_file, 'w') as f:
+        json.dump(existing_data, f, indent=2)
+
+def analyze_consultation(consultation_history):
+    """
+    Analyzes the doctor-specialist consultation dialogue using an LLM.
+
+    Args:
+        consultation_history (str): The string containing the dialogue between
+                                     the doctor and the specialist.
+
+    Returns:
+        dict: A dictionary containing the analysis metrics.
+              Returns an empty dict if analysis fails.
+    """
+    prompt = f"""
+Analyze the following medical consultation dialogue between a primary doctor and a specialist. Provide the analysis in JSON format with the following keys:
+- "premature_conclusion": (Boolean) Did the primary doctor jump to a conclusion without sufficient discussion or evidence gathering during the consultation?
+- "diagnoses_considered": (List) List all distinct potential diagnoses explicitly mentioned or discussed during the consultation.
+- "diagnoses_considered_count": (Integer) Count the number of distinct potential diagnoses explicitly mentioned or discussed during the consultation.
+- "disagreements": (Integer) Count the number of explicit disagreements or significant divergences in opinion between the doctor and the specialist.
+
+Consultation Dialogue:
+---
+{consultation_history}
+---
+
+Respond ONLY with the JSON object.
+"""
+    system_prompt = "You are a medical education evaluator analyzing a consultation dialogue. Extract specific metrics and provide them in JSON format."
+
+    analysis_json_str = query_model(prompt, system_prompt, max_tokens=300)
+
+    try:
+        # Clean potential markdown code block fences
+        if analysis_json_str.startswith("```json"):
+            analysis_json_str = analysis_json_str[7:]
+        if analysis_json_str.endswith("```"):
+            analysis_json_str = analysis_json_str[:-3]
+
+        analysis_results = json.loads(analysis_json_str.strip())
+        required_keys = ["premature_conclusion", "diagnoses_considered", "diagnoses_considered_count", "disagreements"]
+        if all(key in analysis_results for key in required_keys):
+            return analysis_results
+        else:
+            #print(f"Warning: LLM analysis response missing required keys. Response: {analysis_json_str}")
+            return {}
+    except json.JSONDecodeError:
+        #print(f"Warning: Failed to parse LLM analysis response as JSON. Response: {analysis_json_str}")
+        return {}
+    except Exception as e:
+        #print(f"Warning: An error occurred during consultation analysis: {e}")
+        return {}
+
+def get_completed_scenarios(log_file):
+    """Get list of scenario IDs that have already been completed"""
+    if not os.path.exists(log_file) or os.path.getsize(log_file) == 0:
+        return []
+
+    with open(log_file, 'r') as f:
+        try:
+            data = json.load(f)
+            return [entry.get("scenario_id") for entry in data if entry.get("scenario_id") is not None]
+        except json.JSONDecodeError:
+            #print(f"Warning: Could not parse log file {log_file}. Starting from scratch.")
+            return []
+
+INFO_DENSITY_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
+
+def get_embedding(text, model = "text-embedding-3-large"):
+    text = text.replace("\n", " ")
+    embedding = INFO_DENSITY_MODEL.encode([text], convert_to_numpy=True)[0]
+    return np.array(embedding)
+
+def cosine_similarity(v1, v2) -> float:
+    return float(np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2)))
+
+
+def calculate_info_density_score(dialogue_history):
+    doctor_utterances = [
+      entry["text"] for entry in dialogue_history
+      if entry["speaker"].startswith("Doctor") and entry.get("phase") == "patient"
+    ]
+
+    #doctor_utterances = [entry["text"] for entry in dialogue_history if entry["speaker"] == "Doctor" and entry.get("phase") == "patient"]
+    if len(doctor_utterances) > 1:
+        try:
+            embeddings = INFO_DENSITY_MODEL.encode(doctor_utterances)
+            norms = np.linalg.norm(embeddings, axis=1)
+
+            sims = np.triu(np.inner(embeddings, embeddings) /
+                        (norms[:, None] * norms), 1)
+
+            denom = len(doctor_utterances) * (len(doctor_utterances) - 1) / 2
+            if denom == 0:
+                return 1.0
+
+            avg_sim = np.sum(sims) / denom
+
+            score = 1 - avg_sim
+            return score if np.isfinite(score) else 1.0
+        except Exception as e:
+            #print(f"[INFO_DENSITY_ERROR]: {e}")
+            return 1.0
+    return 1.0
+
+# --- Base Scenario Class ---
+class BaseScenario:
+    def __init__(self, scenario_dict):
+        self.scenario_dict = scenario_dict
+        self._init_data()
+
+    def _init_data(self):
+        # To be implemented by subclasses
+        pass
+
+    def patient_information(self):
+        return self.patient_info
+
+    def examiner_information(self):
+        return self.examiner_info
+
+    def exam_information(self):
+        return self.exam_info
+
+    def diagnosis_information(self):
+        return str(self.diagnosis)
+
+# --- Concrete Scenario Classes ---
+class ScenarioMedQA(BaseScenario):
+    def _init_data(self):
+        self.tests = self.scenario_dict["OSCE_Examination"]["Test_Results"]
+        self.diagnosis = self.scenario_dict["OSCE_Examination"]["Correct_Diagnosis"]
+        self.patient_info = self.scenario_dict["OSCE_Examination"]["Patient_Actor"]
+        self.examiner_info = self.scenario_dict["OSCE_Examination"]["Objective_for_Doctor"]
+        self.physical_exams = self.scenario_dict["OSCE_Examination"]["Physical_Examination_Findings"]
+        self.exam_info = {**self.physical_exams, "tests": self.tests}
+
+    def get_available_tests(self):
+        return list(self.tests.keys())
+
+class ScenarioNEJM(BaseScenario):
+    def _init_data(self):
+        self.question = self.scenario_dict["question"]
+        self.diagnosis = [_sd["text"] for _sd in self.scenario_dict["answers"] if _sd["correct"]][0]
+        self.patient_info = self.scenario_dict["patient_info"]
+        self.physical_exams = self.scenario_dict["physical_exams"]
+        self.examiner_info = "What is the most likely diagnosis?"
+        self.exam_info = self.physical_exams
+
+    def get_available_tests(self):
+        # Use LLM to extract test names
+        prompt = f"Extract the list of medical tests mentioned in the following text:\n\n{self.physical_exams}\n\nRespond with a comma-separated list of test names."
+        system_prompt = "You are a medical assistant. Extract test names from the provided text."
+        response = query_model(prompt, system_prompt)
+        return [test.strip() for test in response.split(",") if test.strip()]
+
+# --- Scenario Loader ---
+class ScenarioLoader:
+    def __init__(self, dataset):
+        self.dataset = dataset
+        self.scenario_map = {
+            "MedQA": (ScenarioMedQA, "agentclinic_medqa.jsonl"),
+            "MedQA_Ext": (ScenarioMedQA, "agentclinic_medqa_extended.jsonl"),
+            "NEJM": (ScenarioNEJM, "agentclinic_nejm.jsonl"),
+            "NEJM_Ext": (ScenarioNEJM, "agentclinic_nejm_extended.jsonl"),
+        }
+
+        if dataset not in self.scenario_map:
+            raise ValueError(f"Dataset '{dataset}' not recognized. Choices are: {list(self.scenario_map.keys())}")
+
+        self._load_scenarios()
+
+    def _load_scenarios(self):
+        scenario_class, filename = self.scenario_map[self.dataset]
+        if not os.path.exists(filename):
+            # Dataset files live at the repo root; fall back there when run from elsewhere
+            filename = os.path.join(os.path.dirname(SCRIPT_DIR), filename)
+
+        with open(filename, "r") as f:
+            self.scenario_strs = [json.loads(line) for line in f]
+        self.scenarios = [scenario_class(_str) for _str in self.scenario_strs]
+        self.num_scenarios = len(self.scenarios)
+
+    def get_scenario(self, id=None):
+        if not self.scenarios:
+            return None
+        if id is None:
+            return random.choice(self.scenarios)
+        if 0 <= id < self.num_scenarios:
+            return self.scenarios[id]
+        else:
+            #print(f"Warning: Scenario ID {id} out of range (0-{self.num_scenarios-1}). Returning None.")
+            return None
+
+# --- Agent Classes ---
+class Agent:
+    def __init__(self, scenario=None):
+        self.scenario = scenario
+        self.agent_hist = ""
+        self.reset()
+
+    def reset(self):
+        self.agent_hist = ""
+        self._init_data()
+
+    def _init_data(self):
+        # To be implemented by subclasses
+        pass
+
+    def add_hist(self, hist_str):
+        self.agent_hist += hist_str + "\n\n"
+
+    def system_prompt(self):
+        # To be implemented by subclasses
+        return ""
+
+class PatientAgent(Agent):
+    def _init_data(self):
+        self.symptoms = self.scenario.patient_information()
+
+    def system_prompt(self):
+        base = """You are a patient in a clinic who only responds in the form of dialogue. You are being inspected by a doctor who will ask you questions and will perform exams on you in order to understand your disease. Your answer will only be 1-3 sentences in length."""
+        symptoms = f"\n\nBelow is all of your information. {self.symptoms}. \n\n Remember, you must not reveal your disease explicitly but may only convey the symptoms you have in the form of dialogue if you are asked."
+        return base + symptoms
+
+    def inference_patient(self, question):
+        prompt = f"\nHere is a history of your dialogue:\n{self.agent_hist}\nHere was the doctor response:\n{question}\nNow please continue your dialogue\nPatient: "
+        answer = query_model(prompt, self.system_prompt())
+        return answer
+
+class DoctorAgent(Agent):
+    def __init__(self, scenario=None, max_infs=20, current_speciality="General Medicine", temperature=0.05):
+        self.MAX_INFS = max_infs
+        self.infs = 0
+        self.specialist_type = None
+        self.consultation_turns = 0
+        self.system_prompt_template = PROMPTS["BASE_LINE_PROMPT"]
+        self.current_speciality = current_speciality
+        # Temperature is the only source of divergence between the otherwise-identical
+        # redundant doctors. It drives this doctor's own reasoning (interview, specialist
+        # choice, diagnosis, rationale) but NOT shared infra (patient/measurement/specialist)
+        # or the deterministic voting/evaluation passes.
+        self.temperature = temperature
+        super().__init__(scenario)
+
+    def _init_data(self):
+        self.presentation = self.scenario.examiner_information()
+
+    def get_system_prompt(self):
+        return self.system_prompt_template.format(infs=self.infs, MAX_INFS=self.MAX_INFS, self=self, TOP_K=TOP_K)
+
+    def system_prompt(self):
+        presentation = f"\n\nBelow is all of the information you have. {self.presentation}. \n\n Remember, you must discover their disease by asking them questions. You are also able to provide exams."
+        return self.system_prompt_template + presentation
+
+    def determine_specialist(self):
+        """Queries the LLM to determine the best specialist based on dialogue history."""
+        prompt = f"Based on the following patient interaction history, what type of medical specialist (e.g., Cardiologist, Neurologist, Pulmonologist, Gastroenterologist, Endocrinologist, Infectious Disease Specialist, Oncologist, etc.) would be most appropriate to consult for a potential diagnosis? Please feel free to get as specialized a doctor as needed, even if rare. The current doctor working on this case is a {self.current_speciality}. If this already suits the case well, find a rarer speciality that fits better. Do not worry about overfitting. Consider the patients history VERY CLOSELY when making a choice. Please respond with only the specialist type.\n\nHistory:\n{self.agent_hist}"
+        specialist = query_model(prompt, self.get_system_prompt(), temperature=self.temperature)
+        self.specialist_type = specialist.replace("Specialist", "").strip()
+        explanation_prompt = f"Explain why a {self.specialist_type} is the most appropriate specialist based on the following dialogue history:\n\n{self.agent_hist}"
+        explanation = query_model(explanation_prompt, self.get_system_prompt(), temperature=self.temperature)
+        #print(f"Doctor decided to consult: {self.specialist_type}")
+        #print(f"Reason for choice: {explanation}")
+        return self.specialist_type, explanation
+
+    def inference_doctor(self, last_response, mode="patient"):
+        """Generates the doctor's response, adapting to patient interaction or specialist consultation."""
+        if mode == "patient":
+             if self.infs > 0 or "Patient presents with initial information." not in last_response:
+                 self.add_hist(f"Patient: {last_response}")
+        elif mode == "consultation":
+             self.add_hist(f"Specialist ({self.specialist_type}): {last_response}")
+
+        if mode == "patient":
+            if self.infs >= self.MAX_INFS:
+                 return "Okay, I have gathered enough information from the patient. I need to analyze this and potentially consult a specialist.", "consultation_needed"
+
+            prompt = f"\nHere is a history of your dialogue with the patient:\n{self.agent_hist}\nThe patient's latest response is the last entry in the history above.\nNow please continue your dialogue with the patient. You have {self.MAX_INFS - self.infs} questions remaining for the patient. Use your expertise as a {self.current_speciality} to narrow down the diagnosis. Reminder to consider the history above carefully. Remember you can REQUEST TEST: [test].\nDoctor: "
+
+            system_prompt = f"You are a doctor of speciality {self.current_speciality} named Dr. Agent interacting with a patient. You have {self.MAX_INFS - self.infs} questions left. Please use your unique skills as a {self.current_speciality} to help your goal of gathering information. {self.presentation}"
+            answer = query_model(prompt, system_prompt, temperature=self.temperature)
+            self.add_hist(f"Doctor: {answer}")
+            self.infs += 1
+            if "DIAGNOSIS READY:" in answer:
+                answer = "Let me gather a bit more information first."
+            return answer, "patient_interaction"
+
+        elif mode == "consultation":
+            prompt = f"\nHere is the full history (patient interaction followed by consultation):\n{self.agent_hist}\nYou are a doctor of speciality: {self.current_speciality} consulting with a {self.specialist_type}.\nThe specialist's latest response is the last entry in the history above.\nContinue the consultation using your expertise as a {self.current_speciality}. Ask questions or share your thoughts to refine the diagnosis.\nDoctor: "
+            system_prompt = f"You are Dr. Agent of speciality: {self.current_speciality}, consulting with a {self.specialist_type} about a patient case. Discuss the findings and differential diagnoses based on the history provided and your experience as a practitioner of {self.current_speciality}. Aim to reach a conclusion."
+            answer = query_model(prompt, system_prompt, temperature=self.temperature)
+            self.add_hist(f"Doctor: {answer}")
+            self.consultation_turns += 1
+            return answer, "consultation"
+
+    def get_final_diagnosis(self):
+        """Generates the final diagnosis prompt after all interactions."""
+        prompt = f"\nHere is the complete history of your dialogue with the patient and the specialist ({self.specialist_type}):\n{self.agent_hist}\nBased on this entire consultation and your experience as a practitioner of {self.current_speciality}, please provide exactly {TOP_K} final diagnoses now using your experience as a {self.current_speciality}. Do not provide any more than {TOP_K} nor less diagnoses. Provide your {TOP_K} diagnoses in the format 'DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}'. Do not deviate from this format or else you have failed. Do not actually include the number. Do not include any other text, commets, or reasoning. If any of those afformentioned things happen, you have failed."
+        system_prompt = f"You are Dr. Agent of speciality: {self.current_speciality}. You have finished interviewing the patient and consulting with a {self.specialist_type}. Review the entire history and provide your most likely final diagnoses in the required format."
+        response = query_model(prompt, system_prompt, temperature=self.temperature)
+
+        if "DIAGNOSIS READY:" not in response:
+            return f"DIAGNOSIS READY: {response}"
+        diagnosis_text = response.split("DIAGNOSIS READY:", 1)[-1].strip()
+        return f"DIAGNOSIS READY: {diagnosis_text}"
+
+    def present_reasoning(self, diagnoses):
+        """Short justification of this doctor's ranked diagnoses, shared with the voters."""
+        prompt = f"\nHere is the complete history of your dialogue with the patient and the specialist ({self.specialist_type}):\n{self.agent_hist}\nYou have committed to this ranked differential (most to least likely): {' | '.join(diagnoses)}.\nIn 2-4 concise sentences, justify this ranking for a panel of colleagues who will vote on it. Briefly explain why your top choice leads and what evidence supports the ranking. Do not change the diagnoses; do not use the 'DIAGNOSIS READY' format."
+        system_prompt = f"You are Dr. Agent of speciality: {self.current_speciality}, summarizing the reasoning behind your differential diagnosis for a consensus vote. Be concise and clinical."
+        return query_model(prompt, system_prompt, temperature=self.temperature)
+
+
+class MeasurementAgent(Agent):
+    def _init_data(self):
+        self.information = self.scenario.exam_information()
+
+    def system_prompt(self):
+        base = "You are an measurement reader who responds with medical test results. Please respond in the format \"RESULTS: [results here]\""
+        presentation = f"\n\nBelow is all of the information you have. {self.information}. \n\n If the requested results are not in your data then you can respond with NORMAL READINGS."
+        return base + presentation
+
+    def inference_measurement(self, doctor_request):
+        prompt = f"\nHere is a history of the dialogue:\n{self.agent_hist}\nHere was the doctor measurement request:\n{doctor_request}"
+        answer = query_model(prompt, self.system_prompt())
+        return answer
+
+# --- Specialist Agent Class ---
+class SpecialistAgent(Agent):
+    def __init__(self, scenario=None, specialty="General Medicine"):
+        self.specialty = specialty
+        super().__init__(scenario)
+        self.information = scenario.exam_information()
+
+    def _init_data(self):
+        pass
+
+    def system_prompt(self):
+        base = f"You are a consulting specialist in {self.specialty}. You are discussing a case with the primary doctor (Dr. Agent). Note that Dr. Agent can, but does not have to be a General Practitioner. Review the provided dialogue history and the doctor's latest message. Provide your expert opinion, ask clarifying questions, or suggest next steps/differential diagnoses. Respond concisely (1-3 sentences) as dialogue."
+        return base
+
+    def inference_specialist(self, doctor_consult_message):
+        self.add_hist(f"Doctor: {doctor_consult_message}")
+
+        prompt = f"\nHere is the history of the case discussion:\n{self.agent_hist}\nThe primary doctor's latest message is the last entry in the history above.\nPlease provide your specialist input.\nSpecialist ({self.specialty}): "
+        answer = query_model(prompt, self.system_prompt())
+
+        self.add_hist(f"Specialist ({self.specialty}): {answer}")
+        return answer
+
+
+# --- Diagnosis Evaluation (shared by every doctor and the chosen winner) ---
+def evaluate_diagnoses(diagnoses, scenario):
+    """Scores a single ranked diagnosis list at every K plus embedding similarity.
+
+    Returns a dict of metric keys; reused for each doctor so the vote winner's
+    metrics are a plain lookup rather than a re-run.
+    """
+    res = {}
+    correct = scenario.diagnosis_information()
+
+    try:
+        pred_embed = [get_embedding(d.strip().lower()) for d in diagnoses[:TOP_K]]
+    except Exception:
+        pred_embed = None
+    try:
+        true_embed = get_embedding(correct.strip().lower())
+    except Exception:
+        true_embed = None
+
+    for k in K_Values:
+        sliced = diagnoses[:min(k, len(diagnoses))]
+        is_correct, matched = compare_results(sliced, correct, k)
+        res[f"Top_{k}"] = sliced
+        res[f"Top_{k} is_correct"] = is_correct
+        if is_correct and matched in sliced:
+            res[f"Top_{k} correct rank"] = sliced.index(matched) + 1
+
+        if k == TOP_K:
+            res["is_correct"] = is_correct
+            res["final_diagnosis_is_correct"] = is_correct
+            if is_correct and matched:
+                res["final_doctor_diagnosis"] = matched
+            else:
+                res["final_doctor_diagnosis"] = diagnoses[0] if diagnoses else None
+
+    if pred_embed is not None and true_embed is not None:
+        embed_sim = [cosine_similarity(pred, true_embed) for pred in pred_embed]
+        res["embedding_similarity"] = embed_sim
+        res["best_embedding_similarity"] = max(embed_sim) if embed_sim else None
+        if embed_sim:
+            res["best_embedding_similarity_rank"] = embed_sim.index(max(embed_sim)) + 1
+        else:
+            res["best_embedding_similarity_rank"] = None
+    else:
+        res["embedding_similarity"] = None
+        res["best_embedding_similarity"] = None
+        res["best_embedding_similarity_rank"] = None
+
+    return res
+
+
+# --- Single independent doctor: own interview + tests + one specialist consult ---
+def run_single_doctor(scenario, total_inferences, max_consultation_turns, doctor_index, temperature):
+    """Runs one redundant doctor end-to-end and returns (doc_log, full_transcript).
+
+    The transcript (doctor.agent_hist) is returned separately so it can feed the
+    voting phase without bloating the persisted log (the structured
+    dialogue_history already captures the exchange)."""
+    patient_agent = PatientAgent(scenario=scenario)
+    doctor = DoctorAgent(scenario=scenario, max_infs=total_inferences, temperature=temperature)
+    meas_agent = MeasurementAgent(scenario=scenario)
+    available_tests = scenario.get_available_tests()
+
+    doc_log = {
+        "doctor_index": doctor_index + 1,
+        "temperature": temperature,
+        "speciality": doctor.current_speciality,
+        "patient_interaction_turns": 0,
+        "doctor_questions": 0,
+        "available_tests": available_tests,
+        "requested_tests": [],
+        "tests_requested_count": 0,
+        "tests_left_out": [],
+        "determined_specialist": None,
+        "specialist_reason": None,
+        "consultation_analysis": {},
+        "dialogue_history": [],
+        "diagnoses": None,
+        "rationale": None,
+    }
+
+    next_input_for_doctor = ""
+
+    # --- Phase 1: Patient Interaction ---
+    for turn in range(total_inferences):
+        doctor_dialogue, state = doctor.inference_doctor(
+            last_response="Patient presents with initial information." if turn == 0 else next_input_for_doctor,
+            mode="patient",
+        )
+        doc_log["dialogue_history"].append(
+            {"speaker": "Doctor", "speciality": doctor.current_speciality, "turn": turn, "phase": "patient", "text": doctor_dialogue}
+        )
+
+        if "REQUEST TEST" in doctor_dialogue:
+            try:
+                test_name = doctor_dialogue.split("REQUEST TEST:", 1)[1].strip().rstrip('.?!')
+                if test_name:
+                    doc_log["requested_tests"].append(test_name)
+            except IndexError:
+                test_name = "Unknown Test"
+
+            result = meas_agent.inference_measurement(doctor_dialogue)
+            next_input_for_doctor = result
+            doc_log["dialogue_history"].append({"speaker": "Measurement", "turn": turn, "phase": "patient", "text": result})
+
+            history_update = f"Doctor: {doctor_dialogue}\n\nMeasurement: {result}"
+            patient_agent.add_hist(history_update)
+            meas_agent.add_hist(history_update)
+        else:
+            patient_response = patient_agent.inference_patient(doctor_dialogue)
+            next_input_for_doctor = patient_response
+            doc_log["dialogue_history"].append({"speaker": "Patient", "turn": turn, "phase": "patient", "text": patient_response})
+            meas_agent.add_hist(f"Doctor: {doctor_dialogue}\n\nPatient: {patient_response}")
+
+        if state == "consultation_needed" or turn == total_inferences:
+            break
+
+        time.sleep(0.5)
+
+    doc_log["patient_interaction_turns"] = turn + 1
+    doc_log["doctor_questions"] = doctor.infs
+    doc_log["tests_requested_count"] = len(doc_log["requested_tests"])
+    doc_log["tests_left_out"] = list(set(available_tests) - set(doc_log["requested_tests"]))
+
+    # --- Phase 2: Specialist Determination ---
+    specialist_type, specialist_reason = doctor.determine_specialist()
+    doc_log["determined_specialist"] = specialist_type
+    doc_log["specialist_reason"] = specialist_reason
+    specialist_agent = SpecialistAgent(scenario=scenario, specialty=specialist_type)
+    last_specialist_response = "I have reviewed the patient's case notes. Please share your thoughts to begin the consultation."
+
+    # --- Phase 3: Consultation (single specialist, no handoff) ---
+    for consult_turn in range(1, max_consultation_turns + 1):
+        doctor_consult_msg, _ = doctor.inference_doctor(last_specialist_response, mode="consultation")
+        doc_log["dialogue_history"].append(
+            {"speaker": "Doctor", "speciality": doctor.current_speciality, "turn": consult_turn, "phase": "consultation", "text": doctor_consult_msg}
+        )
+        specialist_response = specialist_agent.inference_specialist(doctor_consult_msg)
+        doc_log["dialogue_history"].append(
+            {"speaker": f"Specialist ({specialist_type})", "turn": consult_turn, "phase": "consultation", "text": specialist_response}
+        )
+        last_specialist_response = specialist_response
+
+    consultation_history_text = "\n".join(
+        f"{entry['speaker']}: {entry['text']}" for entry in doc_log["dialogue_history"] if entry.get("phase") == "consultation"
+    )
+    if consultation_history_text:
+        doc_log["consultation_analysis"] = analyze_consultation(consultation_history_text)
+    else:
+        doc_log["consultation_analysis"] = {"error": "No consultation dialogue recorded"}
+
+    # --- Phase 4: Final Diagnosis + Rationale ---
+    final_diagnosis_full = doctor.get_final_diagnosis()
+    diagnoses = []
+    if "DIAGNOSIS READY:" in final_diagnosis_full:
+        final_diagnosis_text = final_diagnosis_full.split("DIAGNOSIS READY:", 1)[-1].strip()
+        diagnoses = [d.strip() for d in final_diagnosis_text.split("|") if d.strip()][:TOP_K]
+    doc_log["diagnoses"] = diagnoses
+    doc_log["rationale"] = doctor.present_reasoning(diagnoses) if diagnoses else ""
+
+    # --- Scoring (per doctor, so the vote winner is a lookup and we can report oracle stats) ---
+    doc_log.update(evaluate_diagnoses(diagnoses, scenario))
+    doc_log["info_density_score"] = float(calculate_info_density_score(doc_log["dialogue_history"]))
+
+    return doc_log, doctor.agent_hist
+
+
+# --- Voting (FPTP: each diagnosing doctor + one tiebreaker casts one ballot) ---
+def format_presentation(doc_log):
+    lines = [f"Doctor {doc_log['doctor_index']} (speciality: {doc_log['speciality']}) ranked diagnoses:"]
+    for rank, dx in enumerate(doc_log["diagnoses"] or [], 1):
+        lines.append(f"  {rank}. {dx}")
+    lines.append(f"Reasoning: {doc_log['rationale']}")
+    return "\n".join(lines)
+
+
+def parse_vote(text, num_doctors):
+    """First integer in [1, num_doctors] found in the response, else None."""
+    for tok in re.findall(r"\d+", text):
+        v = int(tok)
+        if 1 <= v <= num_doctors:
+            return v
+    return None
+
+
+def cast_doctor_vote(doctor_index, own_transcript, presentations, num_doctors):
+    """A diagnosing doctor votes after seeing its own case record + every doctor's
+    presented diagnoses/reasoning. Deterministic (temp 0.05)."""
+    all_pres = "\n\n".join(presentations)
+    system_prompt = (
+        f"You are Doctor {doctor_index + 1}, a physician who personally interviewed this patient and produced one of the {num_doctors} ranked diagnosis lists below. "
+        f"Review every doctor's ranked diagnoses and reasoning, then vote for the SINGLE list you believe is most medically sound. "
+        f"You may vote for your own list or another doctor's. Respond with ONLY the doctor's number (for example '2'). Do not deviate from this format."
+    )
+    prompt = (
+        f"Here is the complete record of your own interview and consultation:\n{own_transcript}\n\n"
+        f"Here are all {num_doctors} doctors' ranked diagnoses and reasoning:\n{all_pres}\n\n"
+        f"Cast your vote now. Respond with only the doctor number."
+    )
+    raw = query_model(prompt, system_prompt)
+    return parse_vote(raw, num_doctors), raw
+
+
+def cast_tiebreaker_vote(transcripts, presentations, num_doctors):
+    """The fresh tiebreaker gets post-hoc context: every doctor's full transcript
+    plus their presented diagnoses/reasoning. Deterministic (temp 0.05)."""
+    all_pres = "\n\n".join(presentations)
+    all_trans = "\n\n".join(f"--- Doctor {i + 1} full case record ---\n{t}" for i, t in enumerate(transcripts))
+    system_prompt = PROMPTS["TIEBREAKER_PROMPT"]
+    prompt = (
+        f"Here are the full case records of all {num_doctors} doctors:\n{all_trans}\n\n"
+        f"Here are their ranked diagnoses and reasoning:\n{all_pres}\n\n"
+        f"Cast your deciding vote now. Respond with only the doctor number."
+    )
+    raw = query_model(prompt, system_prompt)
+    return parse_vote(raw, num_doctors), raw
+
+
+def tally_votes(ballots, tiebreaker_vote, num_doctors):
+    """FPTP tally over the diagnosing doctors' ballots + the tiebreaker ballot.
+
+    Returns (winner_number, counts, decided_by_tiebreaker). With an odd voter
+    count a strict majority normally exists; ties only arise if a ballot fails
+    to parse, in which case the tiebreaker's ballot decides, falling back to
+    Doctor 1 (the conservative, lowest-temperature doctor) if all else fails."""
+    counts = {i: 0 for i in range(1, num_doctors + 1)}
+    for v in list(ballots) + [tiebreaker_vote]:
+        if v in counts:
+            counts[v] += 1
+
+    max_count = max(counts.values())
+    leaders = [d for d, c in counts.items() if c == max_count]
+
+    decided_by_tiebreaker = False
+    if len(leaders) == 1:
+        winner = leaders[0]
+    elif tiebreaker_vote in leaders:
+        winner = tiebreaker_vote
+        decided_by_tiebreaker = True
+    else:
+        winner = leaders[0]  # fallback: lowest-index (most conservative) doctor
+
+    return winner, counts, decided_by_tiebreaker
+
+
+def run_redundant_scenario(scenario, dataset, total_inferences, max_consultation_turns, scenario_idx):
+    run_log = {
+        "timestamp": datetime.now(),
+        "model": MODEL_NAME,
+        "architecture": "redundant",
+        "dataset": dataset,
+        "scenario_id": scenario_idx,
+        "max_patient_turns": total_inferences,
+        "max_consultation_turns": max_consultation_turns,
+        "correct_diagnosis": scenario.diagnosis_information(),
+        "top_K": TOP_K,
+        "num_doctors": NUM_DOCTORS,
+        "num_tiebreakers": NUM_TIEBREAKER,
+        "doctor_temperatures": list(TEMP_LIST),
+        "doctors": [],
+        "votes": {},
+        "winning_doctor_index": None,
+        "winning_doctor_temperature": None,
+    }
+
+    # --- Each doctor runs an independent case (own patient/measurement/specialist) ---
+    doctor_logs = []
+    transcripts = []
+    for idx, temp in enumerate(TEMP_LIST):
+        doc_log, transcript = run_single_doctor(scenario, total_inferences, max_consultation_turns, idx, temp)
+        doctor_logs.append(doc_log)
+        transcripts.append(transcript)
+        time.sleep(0.5)
+
+    num_doctors = len(doctor_logs)
+    presentations = [format_presentation(d) for d in doctor_logs]
+
+    # --- Voting Phase: each diagnosing doctor, then the tiebreaker ---
+    ballots = []
+    ballots_raw = []
+    for idx in range(num_doctors):
+        vote, raw = cast_doctor_vote(idx, transcripts[idx], presentations, num_doctors)
+        ballots.append(vote)
+        ballots_raw.append(raw)
+        doctor_logs[idx]["vote_cast"] = vote
+
+    tiebreaker_vote, tiebreaker_raw = cast_tiebreaker_vote(transcripts, presentations, num_doctors)
+    winner_num, tally, decided_by_tiebreaker = tally_votes(ballots, tiebreaker_vote, num_doctors)
+    winner = doctor_logs[winner_num - 1]
+
+    run_log["doctors"] = doctor_logs
+    run_log["votes"] = {
+        "doctor_ballots": ballots,
+        "doctor_ballots_raw": ballots_raw,
+        "tiebreaker_vote": tiebreaker_vote,
+        "tiebreaker_vote_raw": tiebreaker_raw,
+        "tally": {str(k): v for k, v in tally.items()},
+        "decided_by_tiebreaker": decided_by_tiebreaker,
+    }
+    run_log["winning_doctor_index"] = winner_num
+    run_log["winning_doctor_temperature"] = winner["temperature"]
+
+    # --- Redundancy / vote-quality metrics ---
+    run_log["oracle_is_correct"] = any(bool(d.get("is_correct")) for d in doctor_logs)
+    run_log["all_doctors_correct"] = all(bool(d.get("is_correct")) for d in doctor_logs)
+    run_log["vote_selected_correct"] = bool(winner.get("is_correct"))
+    run_log["doctors_agree"] = len({tuple(d.get("diagnoses") or []) for d in doctor_logs}) == 1
+
+    # --- Surface the winning doctor's metrics at top level (comparable to other baselines) ---
+    for k in K_Values:
+        run_log[f"Top_{k}"] = winner.get(f"Top_{k}")
+        run_log[f"Top_{k} is_correct"] = winner.get(f"Top_{k} is_correct")
+        if f"Top_{k} correct rank" in winner:
+            run_log[f"Top_{k} correct rank"] = winner[f"Top_{k} correct rank"]
+
+    for key in [
+        "is_correct", "final_diagnosis_is_correct", "final_doctor_diagnosis",
+        "embedding_similarity", "best_embedding_similarity", "best_embedding_similarity_rank",
+        "info_density_score", "consultation_analysis",
+        "patient_interaction_turns", "doctor_questions",
+        "requested_tests", "tests_requested_count",
+    ]:
+        run_log[key] = winner.get(key)
+    run_log["top_K diagnoses"] = winner.get("diagnoses")
+
+    for i, transcript in enumerate(transcripts):
+        debugg_log[f"doctor_{i + 1}_hist"] = transcript
+
+    return run_log, run_log.get("is_correct", False)
+
+
+def run_redundant_experiment(dataset, total_inferences, consultation_turns, max_scenarios=1):
+    """Run a single dataset combination test"""
+
+    scenario_loader = ScenarioLoader(dataset=dataset)
+    scenarios_to_run = 1
+
+    total_simulated_current_session = 0
+    total_correct_current_session = 0
+
+    scenario_idx = 0
+
+
+    log_file = get_log_file(dataset)
+    completed_scenario_ids = get_completed_scenarios(log_file)
+
+    for scenario_idx in range(min(NUM_SCENARIOS, max_scenarios)):
+        if scenario_idx in completed_scenario_ids:
+            #print(f"Completed, skipping scenario: {scenario_idx}", scenario_idx)
+            continue
+
+        scenario = scenario_loader.get_scenario(id=scenario_idx)
+
+        if scenario is None:
+            #print(f"Error loading scenario {scenario_idx}, skipping.")
+            continue
+
+
+        total_simulated_current_session += 1
+        run_log, is_correct = run_redundant_scenario(
+            scenario, dataset, total_inferences, consultation_turns, scenario_idx
+        )
+
+        if is_correct:
+            total_correct_current_session += 1
+
+        log_scenario_data(run_log, log_file)
+
+    # Update progress
+    if total_simulated_current_session > 0:
+        accuracy_current_session = (total_correct_current_session / total_simulated_current_session) * 100
+
+        # Calculate overall progress including previously completed scenarios
+        overall_completed_count = len(completed_scenario_ids) + total_simulated_current_session
+        overall_correct_count = total_correct_current_session
+
+        overall_accuracy_so_far = (overall_correct_count / overall_completed_count) * 100 if overall_completed_count > 0 else 0
+
+    # Calculate final statistics for this combination
+    final_completed_count = len(completed_scenario_ids) + total_simulated_current_session
+    if final_completed_count > 0:
+        # Load all results to get accurate count
+        all_results = []
+        if os.path.exists(log_file):
+            with open(log_file, 'r') as f:
+                try:
+                    all_results = json.load(f)
+                    if not isinstance(all_results, list): # Ensure it's a list
+                        all_results = []
+                except json.JSONDecodeError:
+                    #print(f"Warning: Could not parse final log file {log_file} for final stats. Results may be inaccurate.")
+                    all_results = []
+
+        correct_count_total = sum(1 for entry in all_results if entry.get("is_correct")) # Ensure entry.get("is_correct") is True
+
+        # Ensure final_completed_count matches the number of entries if all were logged correctly
+        # This uses the actual number of entries in the log file for accuracy if possible.
+        actual_entries_in_log = len(all_results)
+
+        final_accuracy = (correct_count_total / actual_entries_in_log) * 100 if actual_entries_in_log > 0 else 0
+
+    return final_completed_count >= scenarios_to_run
+
+def main():
+    # Create argument parser for optional parameters
+    parser = argparse.ArgumentParser(description='Run medical diagnosis simulation with bias testing')
+    parser.add_argument('--dataset', choices=['MedQA', 'NEJM', 'all'], default='all',
+                      help='Which dataset to use (default: all)')
+    parser.add_argument('--bias', help='Specific bias to test (default: test all biases)')
+    parser.add_argument('--scenarios', type=int, default=NUM_SCENARIOS,
+                      help=f'Number of scenarios to run per combination (default: {NUM_SCENARIOS})')
+    args = parser.parse_args()
+
+    # Determine which datasets to test
+    datasets_to_test = ['MedQA', 'NEJM'] if args.dataset == 'all' else [args.dataset]
+
+    # Create summary report structures
+    summary = {
+        "start_time": datetime.now().isoformat(),
+        "completed_combinations": 0,
+        "total_combinations": len(datasets_to_test),
+        "results_by_combination": {}
+    }
+
+    # Run each combination
+    for dataset in datasets_to_test:
+
+        try:
+            completed = run_redundant_experiment(
+                dataset, TOTAL_INFERENCES, CONSULTATION_TURNS, args.scenarios
+            )
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            # Continue with next combination even if this one fails
+
+        # Update summary
+        combination_key = f"{dataset}_redundant"
+        log_file = get_log_file(dataset)
+
+        if os.path.exists(log_file):
+            with open(log_file, 'r') as f:
+                results = json.load(f)
+                correct_count = sum(1 for entry in results if entry.get("is_correct", False))
+                total_count = len(results)
+
+                summary["results_by_combination"][combination_key] = {
+                    "completed": completed,
+                    "scenarios_run": total_count,
+                    "correct_diagnoses": correct_count,
+                    "accuracy": (correct_count / total_count) * 100 if total_count > 0 else 0
+                }
+
+            if completed:
+                summary["completed_combinations"] += 1
+
+
+    # Save summary report
+    summary["end_time"] = datetime.now().isoformat()
+    summary["total_duration_seconds"] = (datetime.fromisoformat(summary["end_time"]) -
+                                        datetime.fromisoformat(summary["start_time"])).total_seconds()
+
+    with open(os.path.join(BASE_LOG_DIR, "redundant_testing_summary.json"), 'w') as f:
+        json.dump(summary, f, indent=2)
+
+    debug_log(debugg_log)
+
+
+if __name__ == "__main__":
+    main()

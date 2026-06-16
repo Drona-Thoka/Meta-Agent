@@ -9,7 +9,7 @@ K_VALUES = [1, 3, 5, 7]
 
 def log_path(dataset):
     # Matches the naming used by handoff.py's get_log_file()
-    return os.path.join(SCRIPT_DIR, "logs", f"{dataset}_Dynamic_log.json")
+    return os.path.join(SCRIPT_DIR, "logs", f"{dataset}_handoff_log.json")
 
 
 def new_metrics():
