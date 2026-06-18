@@ -587,7 +587,7 @@ def run_single_doctor(scenario, total_inferences, max_consultation_turns, doctor
     specialist_agent = SpecialistAgent(scenario=scenario, specialty=specialist_type)
     last_specialist_response = "I have reviewed the patient's case notes. Please share your thoughts to begin the consultation."
 
-    # --- Phase 3: Consultation (single specialist, no handoff) ---
+    # --- Phase 3: Specalist Consultation ---
     for consult_turn in range(1, max_consultation_turns + 1):
         doctor_consult_msg, _ = doctor.inference_doctor(last_specialist_response, mode="consultation")
         doc_log["dialogue_history"].append(
@@ -633,11 +633,37 @@ def format_presentation(doc_log):
 
 
 def parse_vote(text, num_doctors):
-    """First integer in [1, num_doctors] found in the response, else None."""
-    for tok in re.findall(r"\d+", text):
-        v = int(tok)
-        if 1 <= v <= num_doctors:
-            return v
+    """Resolve a voter's chosen doctor number from a free-text reply, else None.
+
+    The voting prompts demand a bare number, so the common reply is short ("2",
+    "Doctor 2", "**2**"). We resolve in descending order of confidence:
+      1. the whole reply -- minus markdown and an optional leading label -- is the
+         number (the prompted format);
+      2. otherwise, if every in-range integer mentioned is the same, use it
+         (handles "Doctor 2: 2", "I agree with Doctor 2.");
+      3. otherwise the reply is genuinely ambiguous ("Doctor 2 over Doctor 1") ->
+         return None so the ballot is treated as unparsed rather than miscounted.
+    Picking the first/last integer would silently choose wrong on case 3; raw text
+    is logged for audit and tally_votes has a defined fallback, so abstaining is safer.
+    """
+    valid = range(1, num_doctors + 1)
+
+    # 1. Exact: drop markdown emphasis and an optional leading label/punctuation.
+    cleaned = re.sub(r"[*_`#]", "", text).strip()
+    cleaned = re.sub(
+        r"^(?:doctor|dr\.?|vote|answer|choice|i\s+(?:vote|choose|pick|select)(?:\s+for)?)\s*[:#\-]?\s*",
+        "", cleaned, flags=re.IGNORECASE,
+    )
+    cleaned = cleaned.strip(" .!?:()")
+    if cleaned.isdigit() and int(cleaned) in valid:
+        return int(cleaned)
+
+    # 2. Unanimous mention: all in-range integers agree.
+    found = [int(tok) for tok in re.findall(r"\d+", text) if int(tok) in valid]
+    if found and len(set(found)) == 1:
+        return found[0]
+
+    # 3. Ambiguous, or no in-range number present.
     return None
 
 
@@ -677,14 +703,30 @@ def cast_tiebreaker_vote(transcripts, presentations, num_doctors):
 def tally_votes(ballots, tiebreaker_vote, num_doctors):
     """FPTP tally over the diagnosing doctors' ballots + the tiebreaker ballot.
 
-    Returns (winner_number, counts, decided_by_tiebreaker). With an odd voter
-    count a strict majority normally exists; ties only arise if a ballot fails
-    to parse, in which case the tiebreaker's ballot decides, falling back to
-    Doctor 1 (the conservative, lowest-temperature doctor) if all else fails."""
+    Returns (winner_number, counts, decided_by_tiebreaker, tiebreaker_pivotal).
+    `counts` and `winner` include the tiebreaker's ballot.
+
+    `decided_by_tiebreaker` is the narrow case where the *full* tally still leaves
+    a leader tie -- only possible when a ballot fails to parse -- which the
+    tiebreaker's vote (or the lowest-index fallback) then resolves.
+
+    `tiebreaker_pivotal` is the broader, more useful signal: True whenever the
+    diagnosing doctors did not already have this exact unique winner on their own,
+    so the tiebreaker actually determined the outcome. With N self-voting doctors a
+    split (e.g. 1-1) is the common case, and the narrow flag above misses it because
+    adding the tiebreaker breaks the tie before it is observed."""
     counts = {i: 0 for i in range(1, num_doctors + 1)}
-    for v in list(ballots) + [tiebreaker_vote]:
+    for v in ballots:
         if v in counts:
             counts[v] += 1
+
+    # Where the diagnosing doctors stand on their own, before the tiebreaker votes.
+    doctor_max = max(counts.values())
+    doctor_leaders = [d for d, c in counts.items() if c == doctor_max]
+
+    # Add the tiebreaker's ballot to form the full tally.
+    if tiebreaker_vote in counts:
+        counts[tiebreaker_vote] += 1
 
     max_count = max(counts.values())
     leaders = [d for d, c in counts.items() if c == max_count]
@@ -698,7 +740,10 @@ def tally_votes(ballots, tiebreaker_vote, num_doctors):
     else:
         winner = leaders[0]  # fallback: lowest-index (most conservative) doctor
 
-    return winner, counts, decided_by_tiebreaker
+    # Pivotal unless the doctors alone already singled out this same winner.
+    tiebreaker_pivotal = not (len(doctor_leaders) == 1 and doctor_leaders[0] == winner)
+
+    return winner, counts, decided_by_tiebreaker, tiebreaker_pivotal
 
 
 def run_redundant_scenario(scenario, dataset, total_inferences, max_consultation_turns, scenario_idx):
@@ -743,7 +788,7 @@ def run_redundant_scenario(scenario, dataset, total_inferences, max_consultation
         doctor_logs[idx]["vote_cast"] = vote
 
     tiebreaker_vote, tiebreaker_raw = cast_tiebreaker_vote(transcripts, presentations, num_doctors)
-    winner_num, tally, decided_by_tiebreaker = tally_votes(ballots, tiebreaker_vote, num_doctors)
+    winner_num, tally, decided_by_tiebreaker, tiebreaker_pivotal = tally_votes(ballots, tiebreaker_vote, num_doctors)
     winner = doctor_logs[winner_num - 1]
 
     run_log["doctors"] = doctor_logs
@@ -754,6 +799,7 @@ def run_redundant_scenario(scenario, dataset, total_inferences, max_consultation
         "tiebreaker_vote_raw": tiebreaker_raw,
         "tally": {str(k): v for k, v in tally.items()},
         "decided_by_tiebreaker": decided_by_tiebreaker,
+        "tiebreaker_pivotal": tiebreaker_pivotal,
     }
     run_log["winning_doctor_index"] = winner_num
     run_log["winning_doctor_temperature"] = winner["temperature"]

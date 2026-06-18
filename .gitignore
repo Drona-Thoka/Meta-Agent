@@ -5,3 +5,4 @@ entrust
 sandbox
 .env
 .pyc
+.claude

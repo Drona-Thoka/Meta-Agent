@@ -31,6 +31,7 @@ def new_metrics():
         "vote_selected_correct": 0,
         "doctors_agree": 0,
         "decided_by_tiebreaker": 0,
+        "tiebreaker_pivotal": 0,
         # per-doctor accuracy keyed by doctor index (1-based)
         "per_doctor_correct": {},
         "per_doctor_n": {},
@@ -76,8 +77,11 @@ def accumulate(metrics, case):
         metrics["vote_selected_correct"] += 1
     if case.get("doctors_agree"):
         metrics["doctors_agree"] += 1
-    if (case.get("votes") or {}).get("decided_by_tiebreaker"):
+    votes = case.get("votes") or {}
+    if votes.get("decided_by_tiebreaker"):
         metrics["decided_by_tiebreaker"] += 1
+    if votes.get("tiebreaker_pivotal"):
+        metrics["tiebreaker_pivotal"] += 1
 
     win_idx = case.get("winning_doctor_index")
     if win_idx is not None:
@@ -136,6 +140,7 @@ def print_stats(label, metrics, N):
     print(f"Oracle Accuracy (any doctor correct @Top-{TOP_K}): {acc(metrics['oracle_correct'])}%")
     print(f"Vote Selected a Correct List: {acc(metrics['vote_selected_correct'])}%")
     print(f"Doctors Agreed (identical lists): {acc(metrics['doctors_agree'])}%")
+    print(f"Tiebreaker Pivotal (doctors didn't pick winner alone): {acc(metrics['tiebreaker_pivotal'])}%")
     print(f"Decided by Tiebreaker (parse-tie fallback): {acc(metrics['decided_by_tiebreaker'])}%")
 
     print(f"\n=== Per-Doctor (@Top-{TOP_K}) ===")
