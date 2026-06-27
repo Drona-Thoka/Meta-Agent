@@ -713,7 +713,7 @@ def run_adversarial_scenario(scenario, dataset, total_inferences, max_consultati
     return run_log, run_log.get("is_correct", False)
 
 
-def run_dynamic_experiment(dataset, total_inferences, consultation_turns, max_scenarios=1):
+def run_adversarial_experiment(dataset, total_inferences, consultation_turns, max_scenarios=1):
     """Run a single dataset combination test"""
      
     scenario_loader = ScenarioLoader(dataset=dataset)
@@ -826,7 +826,7 @@ def main():
     for dataset in datasets_to_test:
         
         try:
-            completed = run_dynamic_experiment(
+            completed = run_adversarial_experiment(
                 dataset, TOTAL_INFERENCES, CONSULTATION_TURNS, args.scenarios
             )                
         except Exception as e:

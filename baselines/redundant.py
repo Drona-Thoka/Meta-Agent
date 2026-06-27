@@ -19,8 +19,8 @@ MODEL_NAME = os.environ.get("MODEL_NAME")
 # --- Simulation Configuration Constants + Metrics---
 AGENT_DATASET = "MedQA"
 NUM_SCENARIOS = 324   # Minimum 50 scenarios per dataset combo
-TOTAL_INFERENCES = 10
-CONSULTATION_TURNS = 5
+TOTAL_INFERENCES = 20
+CONSULTATION_TURNS = 20
 
 NUM_DOCTORS = 2
 NUM_TIEBREAKER = 1
