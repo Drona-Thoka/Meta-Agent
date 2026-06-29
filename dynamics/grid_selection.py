@@ -1,41 +1,53 @@
+"""Grid-based controller selection (self-contained).
+
+Same logical idea as selection.py -- a ControllerAgent reads each case and picks ONE
+baseline architecture -- but instead of RUNNING the chosen architecture live, it looks
+the outcome up in a precomputed grid of baseline results.
+
+Why this is the cheaper (and no less rigorous) design: an architecture's behaviour on a
+case is independent of who selected it, so a cached baseline result is drawn from the same
+distribution a fresh run would sample from -- reusing it introduces no bias, at zero extra
+inference cost.
+
+Dependency: the per-architecture baseline experiments must already have been run, because
+this module reads their logs (baselines/logs/{dataset}_{arch}_log.json). It does NOT run
+any architecture itself, and deliberately does not import the baseline modules (which load
+heavy ML deps on import) -- it only reads their log files.
+
+This file is intentionally self-contained (it copies the controller/scenario logic rather
+than importing selection.py) so importing it stays cheap and offline.
+"""
+
 import openai, re, random, json, os
 from datetime import datetime
 import argparse
 from dotenv import load_dotenv
-import sys
-
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from baselines.handoff import run_dynamic_scenario, run_dynamic_experiment
-from baselines.solo import run_single_scenario, run_experiment_three
-from baselines.redundant import run_redundant_scenario, run_redundant_experiment
-from baselines.hierarchical import run_hierarchical_scenario, run_hierarchical_experiment
-from baselines.adversarial import run_adversarial_scenario, run_adversarial_experiment
 
 load_dotenv()
 
 # --- Constants ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(SCRIPT_DIR)
 BASE_LOG_DIR = os.path.join(SCRIPT_DIR, "logs")
+# The baselines write their per-scenario logs next to themselves, not in dynamics/logs.
+BASELINE_LOG_DIR = os.path.join(REPO_ROOT, "baselines", "logs")
 MODEL_NAME = os.environ.get("MODEL_NAME")
 
-# --- Simulation Configuration Constants + Metrics---
-AGENT_DATASET = "MedQA"
 NUM_SCENARIOS = 324   # Minimum 50 scenarios per dataset combo
-TOTAL_INFERENCES = 20
-CONSULTATION_TURNS = 20
 
-
-K_Values = [1,3,5,7] # Can be any natural number
-TOP_K = max(K_Values)
-
-debugg_log = {}
+# Architecture name -> its baseline log filename template. Names match the controller's
+# architecture_descriptions() keys; solo's baseline runs under the "Minimalist" config.
+ARCH_LOG_NAMES = {
+    "solo": "{dataset}_Minimalist_log.json",
+    "handoff": "{dataset}_handoff_log.json",
+    "redundant": "{dataset}_redundant_log.json",
+    "hierarchical": "{dataset}_hierarchical_log.json",
+    "adversarial": "{dataset}_adversarial_log.json",
+}
+ARCH_ORDER = ["solo", "handoff", "redundant", "hierarchical", "adversarial"]
 
 
 # --- Utility Functions ---
-def debug_log(log):
-    with open("logs/debug.json", "w") as f:
-        json.dump(log, f, indent=2)
-
 def query_model(prompt, system_prompt, max_tokens=200):
     api_key = os.environ.get("QWEN_API_KEY")
     QWEN_BASE_URL = os.environ.get("QWEN_BASE_URL")
@@ -55,14 +67,9 @@ def query_model(prompt, system_prompt, max_tokens=200):
     answer = response.choices[0].message.content.strip()
     return re.sub(r"\s+", " ", answer)
 
-def get_log_file(dataset, config_name = ""):
-    """Create a log file name based on dataset"""
-    os.makedirs(BASE_LOG_DIR, exist_ok=True)
-    return os.path.join(BASE_LOG_DIR, f"{dataset}_selection_log.json")
 
 def log_scenario_data(data, log_file):
     """Log data to a specific log file"""
-    # Ensure datetime is serializable
     if isinstance(data.get("timestamp"), datetime):
         data["timestamp"] = data["timestamp"].isoformat()
 
@@ -77,6 +84,7 @@ def log_scenario_data(data, log_file):
     with open(log_file, 'w') as f:
         json.dump(existing_data, f, indent=2)
 
+
 def get_completed_scenarios(log_file):
     """Get list of scenario IDs that have already been completed"""
     if not os.path.exists(log_file) or os.path.getsize(log_file) == 0:
@@ -87,8 +95,8 @@ def get_completed_scenarios(log_file):
             data = json.load(f)
             return [entry.get("scenario_id") for entry in data if entry.get("scenario_id") is not None]
         except json.JSONDecodeError:
-            #print(f"Warning: Could not parse log file {log_file}. Starting from scratch.")
             return []
+
 
 # --- Base Scenario Class ---
 class BaseScenario:
@@ -112,6 +120,7 @@ class BaseScenario:
     def diagnosis_information(self):
         return str(self.diagnosis)
 
+
 # --- Concrete Scenario Classes ---
 class ScenarioMedQA(BaseScenario):
     def _init_data(self):
@@ -124,6 +133,7 @@ class ScenarioMedQA(BaseScenario):
 
     def get_available_tests(self):
         return list(self.tests.keys())
+
 
 class ScenarioNEJM(BaseScenario):
     def _init_data(self):
@@ -140,6 +150,7 @@ class ScenarioNEJM(BaseScenario):
         system_prompt = "You are a medical assistant. Extract test names from the provided text."
         response = query_model(prompt, system_prompt)
         return [test.strip() for test in response.split(",") if test.strip()]
+
 
 # --- Scenario Loader ---
 class ScenarioLoader:
@@ -161,7 +172,7 @@ class ScenarioLoader:
         scenario_class, filename = self.scenario_map[self.dataset]
         if not os.path.exists(filename):
             # Dataset files live at the repo root; fall back there when run from elsewhere
-            filename = os.path.join(os.path.dirname(SCRIPT_DIR), filename)
+            filename = os.path.join(REPO_ROOT, filename)
 
         with open(filename, "r") as f:
             self.scenario_strs = [json.loads(line) for line in f]
@@ -176,8 +187,8 @@ class ScenarioLoader:
         if 0 <= id < self.num_scenarios:
             return self.scenarios[id]
         else:
-            #print(f"Warning: Scenario ID {id} out of range (0-{self.num_scenarios-1}). Returning None.")
             return None
+
 
 # --- Agent Classes ---
 class Agent:
@@ -201,6 +212,7 @@ class Agent:
         # To be implemented by subclasses
         return ""
 
+
 # --- Controller Agent class ---
 # This agent gets case metadata, a descriptions of each archiecture in baslines, and qualitative advantages and disadvantages of each
 class ControllerAgent(Agent):
@@ -215,6 +227,7 @@ class ControllerAgent(Agent):
     def __init__(self, scenario=None):
         self.last_raw_response = None
         self.last_choice = None
+        self.last_parsed = None
         super().__init__(scenario)
 
     def _init_data(self):
@@ -297,11 +310,16 @@ class ControllerAgent(Agent):
         )
         raw = query_model(prompt, self.system_prompt())
         self.last_raw_response = raw
-        self.last_choice = self._parse_choice(raw, list(descriptions.keys()))
+        self.last_choice, self.last_parsed = self._parse_choice(raw, list(descriptions.keys()))
         return self.last_choice
 
     def _parse_choice(self, text, valid):
         """Resolve the chosen architecture from a free-text reply.
+
+        Returns (name, parsed): `parsed` is True when the name was actually found in
+        the reply, False when we fell back to the first/simplest architecture because
+        the reply was unparseable. The caller logs that flag so a genuine 'solo' choice
+        is never confused with a parse failure that defaulted to solo.
 
         Prefer the name following the 'ARCHITECTURE:' tag (earliest-mentioned wins);
         otherwise accept a single architecture named anywhere in the reply; otherwise
@@ -311,164 +329,196 @@ class ControllerAgent(Agent):
             tail = lowered.split("architecture:", 1)[-1]
             hits = [(tail.find(name), name) for name in valid if name in tail]
             if hits:
-                return min(hits)[1]
+                return min(hits)[1], True
         mentioned = [name for name in valid if name in lowered]
         if len(mentioned) == 1:
-            return mentioned[0]
-        return valid[0]
+            return mentioned[0], True
+        return valid[0], False
 
 
-def run_selection_scenario(scenario, dataset, total_inferences, max_consultation_turns, scenario_idx):
-    """Controller-routed single scenario.
+# --- Grid loading ---
+def get_grid_log_file(dataset):
+    """Per-dataset output log for the grid-selection run (in dynamics/logs)."""
+    os.makedirs(BASE_LOG_DIR, exist_ok=True)
+    return os.path.join(BASE_LOG_DIR, f"{dataset}_grid_selection_log.json")
 
-    The ControllerAgent inspects this case and picks one architecture; we dispatch to that
-    architecture's imported single-scenario runner and return its (run_log, is_correct),
-    augmented with the controller's decision. Shares the standard scenario-runner signature
-    so an experiment driver can call it like any baseline."""
-    # --- Controller selects the architecture for THIS case ---
+
+def load_grid(dataset):
+    """Load every architecture's baseline log into grid[arch][scenario_id] = entry.
+
+    Returns (grid, common_ids):
+      grid       -- {arch: {scenario_id: log_entry}}
+      common_ids -- sorted scenario_ids present for ALL architectures, so whichever
+                    architecture the controller picks has a cached result to look up.
+
+    Raises ValueError naming the missing baselines if any architecture log is absent --
+    the grid can only be built once every baseline experiment has been run."""
+    grid = {}
+    missing = []
+    for arch in ARCH_ORDER:
+        path = os.path.join(BASELINE_LOG_DIR, ARCH_LOG_NAMES[arch].format(dataset=dataset))
+        if not os.path.exists(path) or os.path.getsize(path) == 0:
+            missing.append(arch)
+            grid[arch] = {}
+            continue
+        with open(path, "r") as f:
+            try:
+                entries = json.load(f)
+            except json.JSONDecodeError:
+                missing.append(arch)
+                grid[arch] = {}
+                continue
+        grid[arch] = {
+            e["scenario_id"]: e
+            for e in entries
+            if e.get("scenario_id") is not None
+        }
+
+    if missing:
+        raise ValueError(
+            f"Cannot build grid for '{dataset}': missing/empty baseline logs for "
+            f"{missing}. Run those baseline experiments first so their logs exist in "
+            f"{BASELINE_LOG_DIR}."
+        )
+
+    id_sets = [set(grid[arch].keys()) for arch in ARCH_ORDER]
+    common_ids = sorted(set.intersection(*id_sets)) if id_sets else []
+    return grid, common_ids
+
+
+def _is_correct(entry):
+    """Coerce a baseline log entry's is_correct to a clean bool."""
+    return bool(entry.get("is_correct"))
+
+
+# --- Single case: controller picks, grid supplies the outcome ---
+def run_grid_selection_scenario(scenario, scenario_idx, grid):
+    """Route ONE case through the controller, then read the outcome from the grid.
+
+    Returns (run_log, is_correct). The controller picks an architecture and we look up
+    that architecture's cached result for this case."""
     controller = ControllerAgent(scenario=scenario)
     choice = controller.inference_controller()
 
-    # solo's runner has a different signature and needs the prompt config that lives in
-    # solo.py and never made it into selection.py; the other four share one signature.
-    solo_config = {"name": "Minimalist", "prompt_type": "MINIMALIST_PROMPT"}
-    architecture_runners = {
-        "solo": lambda: run_single_scenario(scenario, dataset, total_inferences, scenario_idx, solo_config),
-        "handoff": lambda: run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_turns, scenario_idx),
-        "redundant": lambda: run_redundant_scenario(scenario, dataset, total_inferences, max_consultation_turns, scenario_idx),
-        "hierarchical": lambda: run_hierarchical_scenario(scenario, dataset, total_inferences, max_consultation_turns, scenario_idx),
-        "adversarial": lambda: run_adversarial_scenario(scenario, dataset, total_inferences, max_consultation_turns, scenario_idx),
+    is_correct = _is_correct(grid[choice][scenario_idx])
+
+    run_log = {
+        "scenario_id": scenario_idx,
+        "timestamp": datetime.now().isoformat(),
+        "selected_architecture": choice,
+        # routing_fallback flags an unparseable controller reply that defaulted to solo,
+        # so it doesn't masquerade as a genuine solo choice.
+        "routing_fallback": not controller.last_parsed,
+        "controller_response": controller.last_raw_response,
+        "is_correct": is_correct,
     }
-
-    # --- Dispatch to the chosen architecture (fall back to solo if unrecognized) ---
-    runner = architecture_runners.get(choice, architecture_runners["solo"])
-    run_log, is_correct = runner()
-
-    # Record the routing decision alongside the chosen architecture's own metrics.
-    run_log["selected_architecture"] = choice
-    run_log["controller_response"] = controller.last_raw_response
-
     return run_log, is_correct
 
 
-def run_selection_experiment(dataset, total_inferences, consultation_turns, max_scenarios=1):
-    """Run a single dataset combination with controller-routed architecture selection.
+# --- Experiment driver ---
+def run_grid_selection_experiment(dataset, max_scenarios=NUM_SCENARIOS):
+    """Resumable loop: for each complete-grid case, the controller picks and we look up.
 
-    Modeled on handoff.run_dynamic_experiment: resumable loop over scenarios, but each
-    case is dispatched through run_selection_scenario, which lets the ControllerAgent pick
-    the architecture. Every case is logged (the chosen architecture's full metrics plus
-    the controller's selection) to the same dataset log file main() reads for its summary."""
+    Logs one entry per case to dynamics/logs/{dataset}_grid_selection_log.json. Returns
+    True if at least one case for this dataset has been completed (across sessions)."""
+    grid, common_ids = load_grid(dataset)
     scenario_loader = ScenarioLoader(dataset=dataset)
-    scenarios_to_run = 1
 
-    total_simulated_current_session = 0
-    total_correct_current_session = 0
-
-    scenario_idx = 0
-
-    log_file = get_log_file(dataset)
+    log_file = get_grid_log_file(dataset)
     completed_scenario_ids = get_completed_scenarios(log_file)
 
-    for scenario_idx in range(min(NUM_SCENARIOS, max_scenarios)):
+    total_simulated_current_session = 0
+    eligible_ids = [sid for sid in common_ids if sid < max_scenarios]
+
+    for scenario_idx in eligible_ids:
         if scenario_idx in completed_scenario_ids:
             continue
 
         scenario = scenario_loader.get_scenario(id=scenario_idx)
-
         if scenario is None:
             continue
 
-        total_simulated_current_session += 1
-        run_log, is_correct = run_selection_scenario(
-            scenario, dataset, total_inferences, consultation_turns, scenario_idx
-        )
-
-        if is_correct:
-            total_correct_current_session += 1
-
+        run_log, _ = run_grid_selection_scenario(scenario, scenario_idx, grid)
         log_scenario_data(run_log, log_file)
+        total_simulated_current_session += 1
 
     final_completed_count = len(completed_scenario_ids) + total_simulated_current_session
-    return final_completed_count >= scenarios_to_run
+    return final_completed_count > 0
+
+
+def _summarize(results):
+    """Compute controller-selection metrics from a dataset's logged entries."""
+    total = len(results)
+    if total == 0:
+        return {"scenarios_run": 0}
+
+    controller_correct = sum(1 for e in results if e.get("is_correct"))
+    fallbacks = sum(1 for e in results if e.get("routing_fallback"))
+
+    # Distribution of what the controller actually picked.
+    choice_dist = {arch: 0 for arch in ARCH_ORDER}
+    for e in results:
+        c = e.get("selected_architecture")
+        if c in choice_dist:
+            choice_dist[c] += 1
+
+    return {
+        "scenarios_run": total,
+        "controller_accuracy": (controller_correct / total) * 100,
+        "controller_choice_distribution": choice_dist,
+        "routing_fallbacks": fallbacks,
+    }
 
 
 def main():
-    # Create argument parser for optional parameters
-    parser = argparse.ArgumentParser(description='Run medical diagnosis simulation with bias testing')
+    parser = argparse.ArgumentParser(
+        description="Grid-based controller selection (reads baseline logs, no live runs)"
+    )
     parser.add_argument('--dataset', choices=['MedQA', 'NEJM', 'all'], default='all',
-                      help='Which dataset to use (default: all)')
-    parser.add_argument('--bias', help='Specific bias to test (default: test all biases)')
+                        help='Which dataset to use (default: all)')
     parser.add_argument('--scenarios', type=int, default=NUM_SCENARIOS,
-                      help=f'Number of scenarios to run per combination (default: {NUM_SCENARIOS})')
+                        help=f'Max scenario id to consider (default: {NUM_SCENARIOS})')
     args = parser.parse_args()
 
-    # Determine which datasets to test
     datasets_to_test = ['MedQA', 'NEJM'] if args.dataset == 'all' else [args.dataset]
-    #datasets_to_test = ['MedQA'] if args.dataset == 'all' else [args.dataset]
 
-    #print(f"Base settings: {args.scenarios} scenarios per combination, {TOTAL_INFERENCES} patient interactions, {CONSULTATION_TURNS} consultation turns")
-
-    # Create summary report structures
     summary = {
         "start_time": datetime.now().isoformat(),
         "completed_combinations": 0,
         "total_combinations": len(datasets_to_test),
-        "results_by_combination": {}
+        "results_by_combination": {},
     }
 
-    # Run each combination
     for dataset in datasets_to_test:
-
+        completed = False
         try:
-            # OLD code ---
-            completed = run_selection_experiment(
-                dataset, TOTAL_INFERENCES, CONSULTATION_TURNS, args.scenarios
-            )
-        except Exception as e:
+            completed = run_grid_selection_experiment(dataset, args.scenarios)
+        except Exception:
             import traceback
-            #print(f"Error running {dataset} with dynamic: {e}")
             traceback.print_exc()
-            # Continue with next combination even if this one fails
+            # Continue with the next dataset even if this one fails (e.g. missing logs).
 
-
-        #print(f"\n\n{'='*80}")
-        #print(f"TESTING: Dataset={dataset} Config= \"Dynamic\"")
-        #print(f"{'='*80}")
-
-        # Update summary
-        combination_key = f"{dataset}_Dynamic"
-        log_file = get_log_file(dataset)
+        combination_key = f"{dataset}_grid_selection"
+        log_file = get_grid_log_file(dataset)
 
         if os.path.exists(log_file):
             with open(log_file, 'r') as f:
                 results = json.load(f)
-                correct_count = sum(1 for entry in results if entry.get("is_correct", False))
-                total_count = len(results)
-
-                summary["results_by_combination"][combination_key] = {
-                    "completed": completed,
-                    "scenarios_run": total_count,
-                    "correct_diagnoses": correct_count,
-                    "accuracy": (correct_count / total_count) * 100 if total_count > 0 else 0
-                }
+            combo = {"completed": completed}
+            combo.update(_summarize(results))
+            summary["results_by_combination"][combination_key] = combo
 
             if completed:
                 summary["completed_combinations"] += 1
 
-
-    # Save summary report
     summary["end_time"] = datetime.now().isoformat()
-    summary["total_duration_seconds"] = (datetime.fromisoformat(summary["end_time"]) -
-                                        datetime.fromisoformat(summary["start_time"])).total_seconds()
+    summary["total_duration_seconds"] = (
+        datetime.fromisoformat(summary["end_time"])
+        - datetime.fromisoformat(summary["start_time"])
+    ).total_seconds()
 
-    with open(os.path.join(BASE_LOG_DIR, "dynamic_testing_summary.json"), 'w') as f:
+    with open(os.path.join(BASE_LOG_DIR, "grid_selection_testing_summary.json"), 'w') as f:
         json.dump(summary, f, indent=2)
-
-    debug_log(debugg_log)
-    #print("\n\n=== Dynamic TESTING COMPLETE ===")
-    #print(f"Completed {summary['completed_combinations']}/{summary['total_combinations']} combinations")
-    #print(f"Total duration: {summary['total_duration_seconds']/3600:.2f} hours")
-    #print(f"Full results saved to {os.path.join(BASE_LOG_DIR, 'dynamic_testing_summary.json')}")
 
 
 if __name__ == "__main__":
