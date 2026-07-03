@@ -36,12 +36,11 @@ PARAM_SPEC = {
     "solo":         {"total_inferences": (int, 20, 5, 30)},
     "handoff":      {"total_inferences": (int, 20, 5, 30),
                      "max_consultation_turns": (int, 20, 1, 30),
-                     "SWITCH_CAP": (int, 4, 0, 8),
+                     "SWITCH_CAP": (int, 4, 1, 8),
                      "CONFIDENCE_EPSILON": (float, 0.5, 0.0, 1.0)},
     "redundant":    {"total_inferences": (int, 20, 5, 30),
                      "max_consultation_turns": (int, 20, 1, 30),
-                     "NUM_DOCTORS": (int, 2, 2, 5),
-                     "TEMP_DIFFERENCE": (float, 0.65, 0.0, 1.0)},
+                     "NUM_DOCTORS": (int, 2, 2, 5)},
     "hierarchical": {"total_inferences": (int, 20, 5, 30),
                      "max_consultation_turns": (int, 20, 1, 30),
                      "NUM_WORKERS": (int, 2, 2, 4)},
@@ -398,19 +397,21 @@ class ControllerAgent(Agent):
         return out
 
 
-def _redundant_temp_list(num_doctors, temp_difference):
-    """Mirror redundant.py's import-time TEMP_LIST derivation for a tuned doctor count.
+def _redundant_temp_list(num_doctors):
+    """Build TEMP_LIST for a tuned doctor count, evenly spaced over [0.05, 1.0].
 
     redundant spins up one doctor per entry in TEMP_LIST, so changing NUM_DOCTORS only takes
-    effect if TEMP_LIST is recomputed too (it is frozen at import). The tiebreaker's voting
-    prompt and tally use the runtime doctor count, so nothing else needs rebuilding."""
-    temps = []
-    for i in range(num_doctors):
-        temp = 0.05 + temp_difference * i
-        if temp > 1.0:
-            break
-        temps.append(round(temp, 2))
-    return temps
+    effect if TEMP_LIST is recomputed too (it is frozen at import). We divide [0.05, 1.0] into
+    `num_doctors` evenly spaced temperatures rather than mirroring redundant's additive
+    `0.05 + TEMP_DIFFERENCE*i` rule: that rule breaks the loop once a temperature exceeds 1.0,
+    which silently caps the doctor count (e.g. only 2 doctors at the default 0.65 spacing no
+    matter what NUM_DOCTORS was chosen). Even spacing guarantees exactly `num_doctors` distinct
+    doctors, all with distinct temperatures, for any count in range. redundant's tiebreaker
+    prompt and tally already read the runtime doctor count, so nothing else needs rebuilding."""
+    if num_doctors <= 1:
+        return [0.05]
+    step = (1.0 - 0.05) / (num_doctors - 1)
+    return [round(0.05 + step * i, 2) for i in range(num_doctors)]
 
 
 def _run_chosen(choice, params, scenario, dataset, scenario_idx):
@@ -418,8 +419,11 @@ def _run_chosen(choice, params, scenario, dataset, scenario_idx):
 
     Argument knobs (total_inferences, max_consultation_turns) are passed to the runner; the
     rest are set on the baseline module as globals before the call and restored after, since
-    each runner reads its own module's globals. Set + restore keeps every case hermetic and
-    leaves the baseline modules pristine."""
+    each runner reads its own module's globals. Set + restore leaves the baseline modules
+    pristine and keeps each case isolated ACROSS PROCESSES and for SEQUENTIAL in-process runs.
+    It is NOT thread-safe: the baseline modules are shared objects, so running scenarios
+    concurrently on threads within one interpreter would let cases clobber each other's globals
+    (and each other's restores). Parallelize across processes, not threads."""
     total_inferences = params["total_inferences"]
 
     # solo has a different signature and no tunable globals.
@@ -441,7 +445,7 @@ def _run_chosen(choice, params, scenario, dataset, scenario_idx):
         for name, value in overrides.items():
             setattr(module, name, value)
         if choice == "redundant":
-            module.TEMP_LIST = _redundant_temp_list(module.NUM_DOCTORS, module.TEMP_DIFFERENCE)
+            module.TEMP_LIST = _redundant_temp_list(module.NUM_DOCTORS)
         return runner(scenario, dataset, total_inferences, max_consultation_turns, scenario_idx)
     finally:
         for name, value in snapshot.items():
@@ -489,7 +493,16 @@ def run_adjust_experiment(dataset, max_scenarios=NUM_SCENARIOS):
         if scenario is None:
             continue
 
-        run_log, _ = run_adjust_scenario(scenario, dataset, scenario_idx)
+        # Isolate per-scenario failures: a single bad case (controller/API error, a runner
+        # blow-up) is logged and skipped so the rest of the dataset still runs, rather than
+        # aborting the whole batch. Re-run resumes cleanly since nothing was logged for it.
+        try:
+            run_log, _ = run_adjust_scenario(scenario, dataset, scenario_idx)
+        except Exception:
+            import traceback
+            debugg_log[f"{dataset}_scenario_{scenario_idx}_error"] = traceback.format_exc()
+            continue
+
         log_scenario_data(run_log, log_file)
         total_simulated += 1
 

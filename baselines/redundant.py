@@ -41,9 +41,23 @@ TOP_K = max(K_Values)
 
 # --- Prompts ---
 PROMPTS = {
-        "TIEBREAKER_PROMPT": f"You are a medical decision making Agent who must chose between {NUM_DOCTORS} doctors' diagnoses. Both doctors have ranked {TOP_K} differenent diagnoses with you after an interview with the patient and relevant medical specialist. Your task is to be the 3rd vote in a decision between both doctors diagnoses list, based on your expert judgement and each doctor's reasonings. You must pick a side. Doctor 1, Doctor 2, ... and Doctor{NUM_DOCTORS} will make themselves known, cast your vote as the number doctor you agree with. For example: if you agree with Doctor 2, simply say '2'. Do not at all deviate from this format. If you deviate from this format, you have failed.",
         "BASE_LINE_PROMPT" : "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You have asked {self.infs} questions so far. You can request test results using the format \"REQUEST TEST: [test]\". For example, \"REQUEST TEST: Chest_X-Ray\". You will be given a chance to consult with a specialist doctor during the session. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}"
 }
+
+
+def tiebreaker_prompt(num_doctors):
+    """Build the tiebreaker's system prompt for the given runtime doctor count.
+
+    Built at call time (not frozen at import) so it stays correct when a caller
+    such as Dynamic-Alteration tunes NUM_DOCTORS before the run -- an import-time
+    f-string would keep advertising the old (default) doctor count to the tiebreaker."""
+    return (
+        f"You are a medical decision making Agent who must chose between {num_doctors} doctors' diagnoses. "
+        f"Each doctor has ranked {TOP_K} different diagnoses with you after an interview with the patient and relevant medical specialist. "
+        f"Your task is to be the deciding vote between the doctors' diagnoses lists, based on your expert judgement and each doctor's reasonings. "
+        f"You must pick a side. Doctor 1, Doctor 2, ... and Doctor {num_doctors} will make themselves known, cast your vote as the number doctor you agree with. "
+        f"For example: if you agree with Doctor 2, simply say '2'. Do not at all deviate from this format. If you deviate from this format, you have failed."
+    )
 
 debugg_log = {}
 
@@ -690,7 +704,7 @@ def cast_tiebreaker_vote(transcripts, presentations, num_doctors):
     plus their presented diagnoses/reasoning. Deterministic (temp 0.05)."""
     all_pres = "\n\n".join(presentations)
     all_trans = "\n\n".join(f"--- Doctor {i + 1} full case record ---\n{t}" for i, t in enumerate(transcripts))
-    system_prompt = PROMPTS["TIEBREAKER_PROMPT"]
+    system_prompt = tiebreaker_prompt(num_doctors)
     prompt = (
         f"Here are the full case records of all {num_doctors} doctors:\n{all_trans}\n\n"
         f"Here are their ranked diagnoses and reasoning:\n{all_pres}\n\n"
