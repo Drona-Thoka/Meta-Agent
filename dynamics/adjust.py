@@ -1,4 +1,4 @@
-import openai, re, random, json, os
+import openai, re, random, json, os, hashlib
 from datetime import datetime
 import argparse
 from dotenv import load_dotenv
@@ -69,10 +69,18 @@ def debug_log(log):
     with open(os.path.join(BASE_LOG_DIR, "debug.json"), "w") as f:
         json.dump(log, f, indent=2)
 
+_client = None
+
+def _get_client():
+    """Lazy module-level OpenAI client, reused across calls (avoids per-call connection setup)."""
+    global _client
+    if _client is None:
+        _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
+                                base_url=os.environ.get("QWEN_BASE_URL"))
+    return _client
+
 def query_model(prompt, system_prompt, max_tokens=200):
-    api_key = os.environ.get("QWEN_API_KEY")
-    QWEN_BASE_URL = os.environ.get("QWEN_BASE_URL")
-    client = openai.OpenAI(api_key=api_key, base_url=QWEN_BASE_URL)
+    client = _get_client()
 
     messages = [
         {"role": "system", "content": system_prompt},
@@ -123,6 +131,28 @@ def get_completed_scenarios(log_file):
             #print(f"Warning: Could not parse log file {log_file}. Starting from scratch.")
             return []
 
+# --- NEJM test-list disk cache ---
+# Test-name extraction is an LLM call over static scenario text; cache it on disk (shared
+# with the baselines' cache) so the same extraction is never paid twice. adjust.py passes
+# its own scenario objects into the baseline runners, so this copy is the one they call.
+NEJM_TESTS_CACHE = os.path.join(os.path.dirname(SCRIPT_DIR), "cache", "nejm_tests.json")
+
+def _nejm_tests_cache_load():
+    if os.path.exists(NEJM_TESTS_CACHE) and os.path.getsize(NEJM_TESTS_CACHE) > 0:
+        try:
+            with open(NEJM_TESTS_CACHE, "r") as f:
+                return json.load(f)
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+def _nejm_tests_cache_store(key, tests):
+    os.makedirs(os.path.dirname(NEJM_TESTS_CACHE), exist_ok=True)
+    cache = _nejm_tests_cache_load()
+    cache[key] = tests
+    with open(NEJM_TESTS_CACHE, "w") as f:
+        json.dump(cache, f, indent=2)
+
 # --- Base Scenario Class ---
 class BaseScenario:
     def __init__(self, scenario_dict):
@@ -168,11 +198,17 @@ class ScenarioNEJM(BaseScenario):
         self.exam_info = self.physical_exams
 
     def get_available_tests(self):
-        # Use LLM to extract test names
+        # Use LLM to extract test names (disk-cached: the source text is static)
+        key = hashlib.md5(str(self.physical_exams).encode()).hexdigest()
+        cached = _nejm_tests_cache_load().get(key)
+        if cached is not None:
+            return cached
         prompt = f"Extract the list of medical tests mentioned in the following text:\n\n{self.physical_exams}\n\nRespond with a comma-separated list of test names."
         system_prompt = "You are a medical assistant. Extract test names from the provided text."
         response = query_model(prompt, system_prompt)
-        return [test.strip() for test in response.split(",") if test.strip()]
+        tests = [test.strip() for test in response.split(",") if test.strip()]
+        _nejm_tests_cache_store(key, tests)
+        return tests
 
 # --- Scenario Loader ---
 class ScenarioLoader:
@@ -337,11 +373,13 @@ class ControllerAgent(Agent):
         can log them without re-querying."""
         descriptions = self.architecture_descriptions()
         catalogue = "\n\n".join(f"- {name}:\n{desc}" for name, desc in descriptions.items())
+        # Static catalogue/menu first, per-case metadata after: keeps the large invariant
+        # block a stable prefix across scenarios (prefix-cache friendly).
         prompt = (
-            f"Here is the case you must route:\n{self.case_metadata()}\n\n"
             f"Available architectures and their trade-offs:\n{catalogue}\n\n"
             f"Tunable parameters per architecture (pick values within the stated range):\n"
             f"{self.parameter_menu()}\n\n"
+            f"Here is the case you must route:\n{self.case_metadata()}\n\n"
             f"Choose the SINGLE architecture best suited to THIS case and tune its parameters. "
             f"Respond ONLY with a JSON object: "
             f'{{"architecture": "<name>", "parameters": {{"PARAM": value, ...}}, "justification": "<one sentence>"}} '

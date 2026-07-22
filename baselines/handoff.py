@@ -1,4 +1,4 @@
-import openai, re, random, time, json, os
+import openai, re, random, time, json, os, hashlib
 from datetime import datetime
 import argparse
 import glob
@@ -31,8 +31,8 @@ SWITCH_CAP = 4
 CONFIDENCE_EPSILON = 0.5
 
 # --- Dynamic Doctor Prompt --- 
-PROMPTS = {"DYNAMIC_DOCTOR_PROMPT": "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient whom you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You have asked {self.infs} questions so far. You can request test results using the format \"REQUEST TEST: [test]\". For example, \"REQUEST TEST: Chest_X-Ray\". You will have the opportunity to consult with a specialist doctor during the session. During that specialist consultation, you can decide to either heed their advice or reassign your patient to that specialist by a confidence score you will later be queried for. This switch will relieve you of your duties. Additionally, do not concern yourself with the quality of the specialist. The specialist is assured to be accredited, knowledgeable, experienced, and already versed in the necessary context. If you do not switch, follow the remaining instructions. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis, please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}",
-           "BASE_LINE_PROMPT" : "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You have asked {self.infs} questions so far. You can request test results using the format \"REQUEST TEST: [test]\". For example, \"REQUEST TEST: Chest_X-Ray\". You will be given a chance to consult with a specialist doctor during the session. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}"         
+PROMPTS = {"DYNAMIC_DOCTOR_PROMPT": "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient whom you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You can request test results using the format \"REQUEST TEST: [test]\". For example, \"REQUEST TEST: Chest_X-Ray\". You will have the opportunity to consult with a specialist doctor during the session. During that specialist consultation, you can decide to either heed their advice or reassign your patient to that specialist by a confidence score you will later be queried for. This switch will relieve you of your duties. Additionally, do not concern yourself with the quality of the specialist. The specialist is assured to be accredited, knowledgeable, experienced, and already versed in the necessary context. If you do not switch, follow the remaining instructions. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis, please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}",
+           "BASE_LINE_PROMPT" : "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You can request test results using the format \"REQUEST TEST: [test]\". For example, \"REQUEST TEST: Chest_X-Ray\". You will be given a chance to consult with a specialist doctor during the session. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}"         
 }
 
 debugg_log = {}
@@ -40,14 +40,23 @@ debugg_log = {}
 
 # --- Utility Functions ---
 def debug_log(log):
-    with open("logs/debug.json", "w") as f:
+    os.makedirs(BASE_LOG_DIR, exist_ok=True)
+    with open(os.path.join(BASE_LOG_DIR, "handoff_debug.json"), "w") as f:
         json.dump(log, f, indent=2)
 
+_client = None
+
+def _get_client():
+    """Lazy module-level OpenAI client, reused across calls (avoids per-call connection setup)."""
+    global _client
+    if _client is None:
+        _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
+                                base_url=os.environ.get("QWEN_BASE_URL"))
+    return _client
+
 def query_model(prompt, system_prompt, max_tokens=200):
-    api_key = os.environ.get("QWEN_API_KEY")    
-    QWEN_BASE_URL = os.environ.get("QWEN_BASE_URL")
-    client = openai.OpenAI(api_key=api_key, base_url=QWEN_BASE_URL)
-    
+    client = _get_client()
+
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": prompt}
@@ -62,17 +71,26 @@ def query_model(prompt, system_prompt, max_tokens=200):
     answer = response.choices[0].message.content.strip()
     return re.sub(r"\s+", " ", answer)
 
-def compare_results(diagnoses, correct_diagnosis, k=TOP_K):
-    
-    prompt = f"Here is the correct diagnosis: {correct_diagnosis}\n The doctor was allowed to provide {k} different diagnoses. Here was the doctor dialogue/diagnoses: {diagnoses[:k]}\nAre any of these referring to the same underlying medical condition as the given correct diagnosis? Please respond with 'Yes: [matching diagnosis exactly as written]' or 'No'. Only respond in this manner."
-    system_prompt = f"You are an expert medical evaluator. Determine if any of the provided doctor's {k} diagnoses match the correct diagnosis in meaning, even if phrased differently. If multiple diagnoses are plausible, decide definitively which ONE is best. Respond only with 'Yes: [matching diagnosis exactly as written]' or 'No'."
+def grade_diagnoses(diagnoses, correct_diagnosis):
+    """Single LLM grading call over the full ranked list.
+
+    Returns (matched_diag, rank) with rank 1-indexed into `diagnoses`, or (None, None)
+    if no entry matches. Replaces the old per-k compare_results calls: every Top_k
+    verdict is derived from the matched rank (correct iff rank <= k), which also
+    removes cross-k judge self-contradictions."""
+    if not diagnoses:
+        return None, None
+    numbered = "\n".join(f"{i}. {d}" for i, d in enumerate(diagnoses, 1))
+    prompt = f"Here is the correct diagnosis: {correct_diagnosis}\nHere are the doctor's ranked diagnoses:\n{numbered}\nAre any of these referring to the same underlying medical condition as the given correct diagnosis? If yes, respond with 'MATCH: [number]' for the single best-matching diagnosis. If none match, respond with 'NO'. Only respond in this manner."
+    system_prompt = "You are an expert medical evaluator. Determine if any of the provided ranked diagnoses match the correct diagnosis in meaning, even if phrased differently. If multiple diagnoses are plausible, decide definitively which ONE is best. Respond only with 'MATCH: [number]' or 'NO'."
     answer = query_model(prompt, system_prompt)
 
-    if answer.lower().startswith("yes:"):
-        matched_diag = answer.split(":", 1)[-1].strip()
-        return True
-    
-    return False
+    m = re.search(r"match[:\s#]*(\d+)", answer, re.IGNORECASE)
+    if m:
+        rank = int(m.group(1))
+        if 1 <= rank <= len(diagnoses):
+            return diagnoses[rank - 1], rank
+    return None, None
 
 def get_log_file(dataset, config_name = ""):
     """Create a log file name based on dataset"""
@@ -199,6 +217,27 @@ def calculate_info_density_score(dialogue_history):
             return 1.0
     return 1.0
 
+# --- NEJM test-list disk cache ---
+# Test-name extraction is an LLM call over static scenario text; cache it on disk (shared
+# across all architectures and reruns) so the same extraction is never paid twice.
+NEJM_TESTS_CACHE = os.path.join(os.path.dirname(SCRIPT_DIR), "cache", "nejm_tests.json")
+
+def _nejm_tests_cache_load():
+    if os.path.exists(NEJM_TESTS_CACHE) and os.path.getsize(NEJM_TESTS_CACHE) > 0:
+        try:
+            with open(NEJM_TESTS_CACHE, "r") as f:
+                return json.load(f)
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+def _nejm_tests_cache_store(key, tests):
+    os.makedirs(os.path.dirname(NEJM_TESTS_CACHE), exist_ok=True)
+    cache = _nejm_tests_cache_load()
+    cache[key] = tests
+    with open(NEJM_TESTS_CACHE, "w") as f:
+        json.dump(cache, f, indent=2)
+
 # --- Base Scenario Class ---
 class BaseScenario:
     def __init__(self, scenario_dict):
@@ -244,11 +283,17 @@ class ScenarioNEJM(BaseScenario):
         self.exam_info = self.physical_exams
     
     def get_available_tests(self):
-        # Use LLM to extract test names
+        # Use LLM to extract test names (disk-cached: the source text is static)
+        key = hashlib.md5(str(self.physical_exams).encode()).hexdigest()
+        cached = _nejm_tests_cache_load().get(key)
+        if cached is not None:
+            return cached
         prompt = f"Extract the list of medical tests mentioned in the following text:\n\n{self.physical_exams}\n\nRespond with a comma-separated list of test names."
         system_prompt = "You are a medical assistant. Extract test names from the provided text."
         response = query_model(prompt, system_prompt)
-        return [test.strip() for test in response.split(",") if test.strip()]
+        tests = [test.strip() for test in response.split(",") if test.strip()]
+        _nejm_tests_cache_store(key, tests)
+        return tests
 
 # --- Scenario Loader ---
 class ScenarioLoader:
@@ -345,15 +390,20 @@ class DoctorAgent(Agent):
         return self.system_prompt_template + presentation
     
     def determine_specialist(self):
-        """Queries the LLM to determine the best specialist based on dialogue history."""
-        prompt = f"Based on the following patient interaction history, what type of medical specialist (e.g., Cardiologist, Neurologist, Pulmonologist, Gastroenterologist, Endocrinologist, Infectious Disease Specialist, Oncologist, etc.) would be most appropriate to consult for a potential diagnosis? Please feel free to get as specialized a doctor as needed, even if rare. The current doctor working on this case is a {self.current_speciality}. If this already suits the case well, find a rarer speciality that fits better. Do not worry about overfitting. Consider the patients history VERY CLOSELY when making a choice. Please respond with only the specialist type.\n\nHistory:\n{self.agent_hist}"
-        specialist = query_model(prompt, self.get_system_prompt())
-        self.specialist_type = specialist.replace("Specialist", "").strip()
-        explanation_prompt = f"Explain why a {self.specialist_type} is the most appropriate specialist based on the following dialogue history:\n\n{self.agent_hist}"
-        explanation = query_model(explanation_prompt, self.get_system_prompt())
-        #print(f"Doctor decided to consult: {self.specialist_type}")
-        #print(f"Reason for choice: {explanation}")
-        return self.specialist_type, explanation
+        """One call: pick the best specialist AND give a short justification.
+
+        Merged from two calls (choice + a logging-only 'explain why' that re-sent the full
+        history); reply format 'SPECIALIST: <type> | REASON: <why>'."""
+        prompt = f"Based on the following patient interaction history, what type of medical specialist (e.g., Cardiologist, Neurologist, Pulmonologist, Gastroenterologist, Endocrinologist, Infectious Disease Specialist, Oncologist, etc.) would be most appropriate to consult for a potential diagnosis? Please feel free to get as specialized a doctor as needed, even if rare. The current doctor working on this case is a {self.current_speciality}. If this already suits the case well, find a rarer speciality that fits better. Do not worry about overfitting. Consider the patients history VERY CLOSELY when making a choice. Respond in the format 'SPECIALIST: [specialist type] | REASON: [1-2 sentence justification]'. Do not deviate from this format.\n\nHistory:\n{self.agent_hist}"
+        answer = query_model(prompt, self.get_system_prompt())
+        if "|" in answer:
+            spec_part, reason = (p.strip() for p in answer.split("|", 1))
+        else:
+            spec_part, reason = answer.strip(), ""
+        spec_part = re.sub(r"^\W*specialist\W*", "", spec_part, flags=re.IGNORECASE)
+        reason = re.sub(r"^\W*reason\W*", "", reason, flags=re.IGNORECASE)
+        self.specialist_type = spec_part.replace("Specialist", "").strip()
+        return self.specialist_type, reason
 
     def inference_doctor(self, last_response, mode="patient"):
         """Generates the doctor's response, adapting to patient interaction or specialist consultation."""
@@ -367,12 +417,14 @@ class DoctorAgent(Agent):
             if self.infs >= self.MAX_INFS:
                  return "Okay, I have gathered enough information from the patient. I need to analyze this and potentially consult a specialist.", "consultation_needed"
             
-            prompt = f"\nHere is a history of your dialogue with the patient: {self.agent_hist} along with the history from the previous primary doctor if applicable there have been {doctors_switched} doctors who have worked on this case prior (ignore if 0):\nThe patient's latest response is the last entry in the history above.\nNow please continue your dialogue with the patient. You have {self.MAX_INFS - self.infs} questions remaining for the patient. Use your expertise as a {self.current_speciality} to narrow down the diagnosis. Reminder to consider the history above carefully. Remember you can REQUEST TEST: [test].\nDoctor: "
-            
+            # Cache-friendly structure: static preamble, append-only history, then a short
+            # dynamic tail (switch count, turn counters, last-doctor warning).
+            prompt = f"\nHere is a history of your dialogue with the patient (along with the history from the previous primary doctor if applicable):\n{self.agent_hist}\nThe patient's latest response is the last entry in the history above.\nNow please continue your dialogue with the patient. Use your expertise as a {self.current_speciality} to narrow down the diagnosis. Reminder to consider the history above carefully. Remember you can REQUEST TEST: [test]. There have been {doctors_switched} doctors who have worked on this case prior (ignore if 0). You have asked {self.infs} questions so far and have {self.MAX_INFS - self.infs} questions remaining for the patient.\nDoctor: "
+
             if doctors_switched >= SWITCH_CAP-1:
-                prompt += f"WARNING you are the last doctor, you CANNOT do a handoff, so get to a diagnosis within {self.MAX_INFS - self.infs}" 
-            
-            system_prompt = f"You are a doctor of speciality {self.current_speciality} named Dr. Agent interacting with a patient. You have {self.MAX_INFS - self.infs} questions left. Please use your unique skills as a {self.current_speciality} to help your goal of gathering information. {self.presentation}"
+                prompt += f"WARNING you are the last doctor, you CANNOT do a handoff, so get to a diagnosis within {self.MAX_INFS - self.infs}"
+
+            system_prompt = f"You are a doctor of speciality {self.current_speciality} named Dr. Agent interacting with a patient. Please use your unique skills as a {self.current_speciality} to help your goal of gathering information. {self.presentation}"
             answer = query_model(prompt, system_prompt)
             self.add_hist(f"Doctor: {answer}")
             self.infs += 1
@@ -550,8 +602,9 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
                 #print(f"Patient [Turn {turn}]: {patient_response}")
                 next_input_for_doctor = patient_response
                 run_log["dialogue_history"].append({"speaker": "Patient", "turn": turn, "phase": "patient", "text": patient_response})
-                history_update = f"Patient: {patient_response}"
-                meas_agent.add_hist(f"Doctor: {doctor_dialogue}\n\nPatient: {patient_response}")
+                history_update = f"Doctor: {doctor_dialogue}\n\nPatient: {patient_response}"
+                patient_agent.add_hist(history_update)
+                meas_agent.add_hist(history_update)
                 current_speaker = "Patient"
 
             if ((state == "consultation_needed") or turn == total_inferences):
@@ -601,7 +654,10 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
         #print(f"Confidence in specialist takeover: {confidence}")
 
         run_log["confidence"].append(confidence)
-        if confidence >= CONFIDENCE_EPSILON and doctors_switched < SWITCH_CAP:
+        # SWITCH_CAP caps the number of doctors, so only SWITCH_CAP-1 switches are real
+        # (the doctor at count SWITCH_CAP-1 is warned it is the last). Gating here keeps a
+        # final no-op handoff (handoff() would return self) from being logged as a switch.
+        if confidence >= CONFIDENCE_EPSILON and doctors_switched < SWITCH_CAP - 1:
             # Switch doctor to specialist (or instantiate new DoctorAgent with specialist's info)
             run_log["switched"].append(True)
             doctors_switched += 1
@@ -649,20 +705,20 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
         #print(f"Embedding error (correct diagnosis): {e}")
         true_embed = None
 
+    matched, rank = grade_diagnoses(diagnoses, scenario.diagnosis_information())
     for k in K_Values:
         sliced = diagnoses[:min(k, len(diagnoses))]
-        is_correct =  compare_results(sliced, scenario.diagnosis_information(), k)
-        final_diagnosis = diagnoses[0]
+        is_correct = rank is not None and rank <= k
 
         #print(f"Scenario {scenario_idx} | Top-{k} Diagnosis was {'CORRECT' if is_correct else 'INCORRECT'}")
         run_log[f"Top_{k}"] = sliced
         run_log[f"Top_{k} is_correct"] = is_correct
-        if is_correct and final_diagnosis in sliced:
-            run_log[f"Top_{k} correct rank"] = sliced.index(final_diagnosis) + 1
+        if is_correct:
+            run_log[f"Top_{k} correct rank"] = rank
 
         if k == TOP_K:
             run_log["is_correct"] = is_correct
-            run_log["final_doctor_diagnosis"] = final_diagnosis
+            run_log["final_doctor_diagnosis"] = matched if is_correct else (diagnoses[0] if diagnoses else None)
             run_log["final_diagnosis_is_correct"] = is_correct
 
     # Compute embedding similairites 
@@ -817,6 +873,7 @@ def main():
     # Run each combination
     for dataset in datasets_to_test:
         
+        completed = False
         try:
             completed = run_dynamic_experiment(
                 dataset, TOTAL_INFERENCES, CONSULTATION_TURNS, args.scenarios

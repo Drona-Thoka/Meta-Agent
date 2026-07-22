@@ -65,7 +65,7 @@ debugg_log = {}
 
 # --- Reused helpers from the baseline library (no reimplementation) ---
 query_model = agents_mod.query_model
-compare_results = agents_mod.compare_results
+grade_diagnoses = agents_mod.grade_diagnoses
 get_embedding = agents_mod.get_embedding
 cosine_similarity = agents_mod.cosine_similarity
 calculate_info_density_score = agents_mod.calculate_info_density_score
@@ -480,9 +480,11 @@ class GraphGeneratorAgent(agents_mod.Agent):
                 {"type": "judge"}]
 
     def inference_generator(self):
+        # Static catalogue first, per-case metadata after: keeps the large invariant block a
+        # stable prefix across scenarios (prefix-cache friendly).
         prompt = (
-            f"Here is the case to design a pipeline for:\n{self.case_metadata()}\n\n"
             f"Available node types:\n{self.node_catalogue()}\n\n"
+            f"Here is the case to design a pipeline for:\n{self.case_metadata()}\n\n"
             f"Design the pipeline best suited to THIS case. Respond ONLY with a JSON object: "
             f'{{"pipeline": [{{"type": "<node type>", "loop_cap": <int>}}, ...], '
             f'"justification": "<one sentence>"}}. The last node must be a judge. Node types must be '
@@ -509,7 +511,7 @@ class GraphGeneratorAgent(agents_mod.Agent):
 # --- Scenario runner ---
 def _score_run(run_log, diagnoses, scenario, scenario_idx):
     """Fill the standard scoring keys on run_log from the produced differential (reuses baseline
-    grading: LLM-judge compare_results per K, plus embedding similarity and info-density)."""
+    grading: one LLM-judge grade_diagnoses call, plus embedding similarity and info-density)."""
     run_log["top_K diagnoses"] = diagnoses
 
     try:
@@ -521,21 +523,19 @@ def _score_run(run_log, diagnoses, scenario, scenario_idx):
     except Exception:
         true_embed = None
 
+    # Single grading call (adversarial's grade_diagnoses, shared with the baselines): the
+    # matched rank determines every Top_k verdict (correct iff rank <= k).
+    matched, rank = grade_diagnoses(diagnoses, scenario.diagnosis_information())
     for k in K_Values:
         sliced = diagnoses[:min(k, len(diagnoses))]
-        # compare_results returns a bare bool (adversarial, our agent source); solo returns a
-        # (bool, matched_str) tuple. Accept either, but report diagnoses[0] as the final diagnosis:
-        # the bare-bool path can't name which entry matched, and the baselines report the top-ranked
-        # diagnosis anyway (rank is therefore always 1 when correct).
-        result = compare_results(sliced, scenario.diagnosis_information(), k)
-        is_correct = result[0] if isinstance(result, tuple) else result
+        is_correct = rank is not None and rank <= k
         run_log[f"Top_{k}"] = sliced
         run_log[f"Top_{k} is_correct"] = is_correct
-        if is_correct and sliced:
-            run_log[f"Top_{k} correct rank"] = 1
+        if is_correct:
+            run_log[f"Top_{k} correct rank"] = rank
         if k == TOP_K:
             run_log["is_correct"] = is_correct
-            run_log["final_doctor_diagnosis"] = diagnoses[0] if diagnoses else None
+            run_log["final_doctor_diagnosis"] = matched if is_correct else (diagnoses[0] if diagnoses else None)
             run_log["final_diagnosis_is_correct"] = is_correct
 
     if pred_embed is not None and true_embed is not None:

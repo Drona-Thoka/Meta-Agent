@@ -17,21 +17,29 @@ MODEL_NAME = os.environ.get("MODEL_NAME")
 
 # --- Simulation Configuration Constants ---
 AGENT_DATASET = "MedQA"  # Start with MedQA as requested
-NUM_SCENARIOS = 150       # Minimum 50 scenarios per config-dataset combo
+NUM_SCENARIOS = 324       # Minimum 50 scenarios per dataset combo (matches the other baselines)
 TOTAL_INFERENCES = 20
 K_Values = [1,3,5,7]
 TOP_K = max(K_Values)
 
 # --- Prompts for each config (Minimalist is the only built-in type) ---
-MINIMALIST_PROMPT = "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You have asked {self.infs} questions so far. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K} "
+MINIMALIST_PROMPT = "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K} "
 
 DOCTOR_PROMPTS = {"MINIMALIST_PROMPT": MINIMALIST_PROMPT}
 
 # --- Utility Functions ---
+_client = None
+
+def _get_client():
+    """Lazy module-level OpenAI client, reused across calls (avoids per-call connection setup)."""
+    global _client
+    if _client is None:
+        _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
+                                base_url=os.environ.get("QWEN_BASE_URL"))
+    return _client
+
 def query_model(prompt, system_prompt, max_tokens=200):
-    api_key = os.environ.get("QWEN_API_KEY")
-    QWEN_BASE_URL = os.environ.get("QWEN_BASE_URL")
-    client = openai.OpenAI(api_key=api_key, base_url=QWEN_BASE_URL)
+    client = _get_client()
 
     messages = [
         {"role": "system", "content": system_prompt},
@@ -47,16 +55,26 @@ def query_model(prompt, system_prompt, max_tokens=200):
     answer = response.choices[0].message.content.strip()
     return re.sub(r"\s+", " ", answer)
 
-def compare_results(diagnoses, correct_diagnosis, k=TOP_K):
+def grade_diagnoses(diagnoses, correct_diagnosis):
+    """Single LLM grading call over the full ranked list.
 
-    prompt = f"Here is the correct diagnosis: {correct_diagnosis}\n The doctor was allowed to provide {k} different diagnoses. Here was the doctor dialogue/diagnoses: {diagnoses[:k]}\nAre any of these referring to the same underlying medical condition as the given correct diagnosis? Please respond with 'Yes: [matching diagnosis exactly as written]' or 'No'. Only respond in this manner."
-    system_prompt = f"You are an expert medical evaluator. Determine if any of the provided doctor's {k} diagnoses match the correct diagnosis in meaning, even if phrased differently. If multiple diagnoses are plausible, decide definitively which ONE is best. Respond only with 'Yes: [matching diagnosis exactly as written]' or 'No'."
+    Returns (matched_diag, rank) with rank 1-indexed into `diagnoses`, or (None, None)
+    if no entry matches. Replaces the old per-k compare_results calls: every Top_k
+    verdict is derived from the matched rank (correct iff rank <= k), which also
+    removes cross-k judge self-contradictions."""
+    if not diagnoses:
+        return None, None
+    numbered = "\n".join(f"{i}. {d}" for i, d in enumerate(diagnoses, 1))
+    prompt = f"Here is the correct diagnosis: {correct_diagnosis}\nHere are the doctor's ranked diagnoses:\n{numbered}\nAre any of these referring to the same underlying medical condition as the given correct diagnosis? If yes, respond with 'MATCH: [number]' for the single best-matching diagnosis. If none match, respond with 'NO'. Only respond in this manner."
+    system_prompt = "You are an expert medical evaluator. Determine if any of the provided ranked diagnoses match the correct diagnosis in meaning, even if phrased differently. If multiple diagnoses are plausible, decide definitively which ONE is best. Respond only with 'MATCH: [number]' or 'NO'."
     answer = query_model(prompt, system_prompt)
 
-    if answer.lower().startswith("yes:"):
-        matched_diag = answer.split(":", 1)[-1].strip()
-        return True, matched_diag
-    return False, None
+    m = re.search(r"match[:\s#]*(\d+)", answer, re.IGNORECASE)
+    if m:
+        rank = int(m.group(1))
+        if 1 <= rank <= len(diagnoses):
+            return diagnoses[rank - 1], rank
+    return None, None
 
 def get_log_file(dataset, config_name):
     """Create a log file name based on dataset and config"""
@@ -276,8 +294,9 @@ class DoctorAgent(Agent):
         if self.infs >= self.MAX_INFS:
             return "Okay, I have gathered enough information from the patient. I am ready to make a diagnosis.", "questions_exhausted"
 
-        prompt = f"\nHere is a history of your dialogue with the patient:\n{self.agent_hist}\nThe patient's latest response is the last entry in the history above.\nNow please continue your dialogue with the patient. You have {self.MAX_INFS - self.infs} questions remaining for the patient.\nDoctor: "
-        system_prompt = f"You are a doctor named Dr. Agent interacting with a patient. You have {self.MAX_INFS - self.infs} questions left. Your goal is to gather information. {self.presentation}"
+        # Cache-friendly structure: static system prompt (get_system_prompt no longer embeds the
+        # per-turn counter), append-only history, then a short dynamic tail with the counters.
+        prompt = f"\nHere is a history of your dialogue with the patient:\n{self.agent_hist}\nThe patient's latest response is the last entry in the history above.\nNow please continue your dialogue with the patient. You have asked {self.infs} questions so far and have {self.MAX_INFS - self.infs} questions remaining for the patient.\nDoctor: "
         answer = query_model(prompt, self.get_system_prompt())
         self.add_hist(f"Doctor: {answer}")
         self.infs += 1
@@ -378,19 +397,20 @@ def run_single_scenario(scenario, dataset, total_inferences, scenario_idx, AGENT
         print(f"Embedding error (correct diagnosis): {e}")
         true_embed = None
 
+    matched, rank = grade_diagnoses(diagnoses, scenario.diagnosis_information())
     for k in K_Values:
         sliced = diagnoses[:min(k, len(diagnoses))]
-        is_correct, final_diagnosis = compare_results(sliced, scenario.diagnosis_information(), k)
+        is_correct = rank is not None and rank <= k
 
         print(f"Scenario {scenario_idx} | Top-{k} Diagnosis was {'CORRECT' if is_correct else 'INCORRECT'}")
         run_log[f"Top_{k}"] = sliced
         run_log[f"Top_{k} is_correct"] = is_correct
-        if is_correct and final_diagnosis in sliced:
-            run_log[f"Top_{k} correct rank"] = sliced.index(final_diagnosis) + 1
+        if is_correct:
+            run_log[f"Top_{k} correct rank"] = rank
 
         if k == TOP_K:
             run_log["is_correct"] = is_correct
-            run_log["final_doctor_diagnosis"] = final_diagnosis
+            run_log["final_doctor_diagnosis"] = matched if is_correct else (diagnoses[0] if diagnoses else None)
             run_log["final_diagnosis_is_correct"] = is_correct
 
     # Compute embedding similairites
@@ -509,8 +529,7 @@ def main():
     args = parser.parse_args()
 
     # Determine which datasets to test
-    #datasets_to_test = ['MedQA', 'NEJM'] if args.dataset == 'all' else [args.dataset]
-    datasets_to_test = ['MedQA'] if args.dataset == 'all' else [args.dataset]
+    datasets_to_test = ['MedQA', 'NEJM'] if args.dataset == 'all' else [args.dataset]
 
     # Determine which configs to test (Minimalist is the only built-in type)
     scenarios_to_process = [{"name": "Minimalist", "prompt_type": "MINIMALIST_PROMPT"}]

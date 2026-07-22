@@ -48,10 +48,18 @@ ARCH_ORDER = ["solo", "handoff", "redundant", "hierarchical", "adversarial"]
 
 
 # --- Utility Functions ---
+_client = None
+
+def _get_client():
+    """Lazy module-level OpenAI client, reused across calls (avoids per-call connection setup)."""
+    global _client
+    if _client is None:
+        _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
+                                base_url=os.environ.get("QWEN_BASE_URL"))
+    return _client
+
 def query_model(prompt, system_prompt, max_tokens=200):
-    api_key = os.environ.get("QWEN_API_KEY")
-    QWEN_BASE_URL = os.environ.get("QWEN_BASE_URL")
-    client = openai.OpenAI(api_key=api_key, base_url=QWEN_BASE_URL)
+    client = _get_client()
 
     messages = [
         {"role": "system", "content": system_prompt},
@@ -301,9 +309,11 @@ class ControllerAgent(Agent):
         experiment driver can log them without re-querying."""
         descriptions = self.architecture_descriptions()
         catalogue = "\n\n".join(f"- {name}:\n{desc}" for name, desc in descriptions.items())
+        # Static catalogue first, per-case metadata after: keeps the large invariant block a
+        # stable prefix across scenarios (prefix-cache friendly).
         prompt = (
-            f"Here is the case you must route:\n{self.case_metadata()}\n\n"
             f"Here are the available architectures and their trade-offs:\n{catalogue}\n\n"
+            f"Here is the case you must route:\n{self.case_metadata()}\n\n"
             f"Choose the SINGLE architecture best suited to maximize diagnostic accuracy for THIS case. "
             f" Respond with a architecture name, followed by a pipe, followed by a one-sentence (no more no less) justification of your choice. Use the format:"
             f"'ARCHITECTURE: <name> | <justification>' using one of: {', '.join(descriptions.keys())}."

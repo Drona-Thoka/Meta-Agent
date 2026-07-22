@@ -170,6 +170,23 @@ def run_random_selection_experiment(dataset, max_scenarios=NUM_SCENARIOS, seed=D
     log_file = get_random_log_file(dataset)
     completed_scenario_ids = get_completed_scenarios(log_file)
 
+    # Refuse to resume under a different seed: completed-scenario skipping is keyed only on
+    # scenario_id, so continuing with a new seed would mix picks from multiple seeds in one
+    # log and make the reported accuracy irreproducible.
+    if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
+        with open(log_file, 'r') as f:
+            try:
+                prior_entries = json.load(f)
+            except json.JSONDecodeError:
+                prior_entries = []
+        prior_seeds = {e.get("seed") for e in prior_entries if isinstance(e, dict) and e.get("seed") is not None}
+        if prior_seeds and prior_seeds != {seed}:
+            raise ValueError(
+                f"{log_file} already contains entries for seed(s) {sorted(prior_seeds)}; resuming "
+                f"with seed {seed} would mix seeds in one log. Rerun with the original seed, or "
+                f"move/delete the log to start fresh."
+            )
+
     total_simulated_current_session = 0
     eligible_ids = [sid for sid in common_ids if sid < max_scenarios]
 
