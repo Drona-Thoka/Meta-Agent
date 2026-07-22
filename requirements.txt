@@ -5,3 +5,5 @@ argparse
 transformers
 datasets
 anthropic
+langgraph
+langchain-core
