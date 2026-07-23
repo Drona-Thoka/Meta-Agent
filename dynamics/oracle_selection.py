@@ -48,17 +48,46 @@ ARCH_ORDER = ["solo", "handoff", "redundant", "hierarchical", "adversarial"]
 
 
 # --- Utility Functions ---
+# --- Model/provider compat layer ---
+# MODEL_NAME picks the provider: OpenAI models (o*/gpt-*) use OPENAI_API_KEY on the default
+# endpoint, gemini-* uses GEMINI_API_KEY on Google's OpenAI-compatible endpoint, anything
+# else uses the QWEN_* envs (Groq or other OpenAI-compatible hosts).
+# Reasoning models (o1/o3/o4/gpt-5*) reject `temperature` and `max_tokens`: they get
+# `max_completion_tokens` (4x the visible cap, since hidden reasoning shares the budget),
+# reasoning_effort (REASONING_EFFORT env, default low), and optional service_tier
+# (OPENAI_SERVICE_TIER env, e.g. flex for the 50% discount). Verified against o3 2026-07-22.
+GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+def _provider(model):
+    m = (model or "").lower()
+    if m.startswith(("o1", "o3", "o4", "gpt-")):
+        return "openai"
+    if m.startswith("gemini"):
+        return "gemini"
+    return "custom"
+
+def _is_reasoning(model):
+    return (model or "").lower().startswith(("o1", "o3", "o4", "gpt-5"))
+
 _client = None
 
 def _get_client():
-    """Lazy module-level OpenAI client, reused across calls (avoids per-call connection setup)."""
+    """Lazy module-level client for MODEL_NAME's provider (reused across calls)."""
     global _client
     if _client is None:
-        _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
-                                base_url=os.environ.get("QWEN_BASE_URL"))
+        prov = _provider(MODEL_NAME)
+        if prov == "openai":
+            # Long timeout + retries: flex-tier calls can be slow and briefly resource-unavailable.
+            _client = openai.OpenAI(api_key=os.environ.get("OPENAI_API_KEY"), timeout=900.0, max_retries=5)
+        elif prov == "gemini":
+            _client = openai.OpenAI(api_key=os.environ.get("GEMINI_API_KEY"), base_url=GEMINI_OPENAI_BASE,
+                                    timeout=300.0, max_retries=5)
+        else:
+            _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
+                                    base_url=os.environ.get("QWEN_BASE_URL"))
     return _client
 
-def query_model(prompt, system_prompt, max_tokens=200):
+def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
     client = _get_client()
 
     messages = [
@@ -66,13 +95,21 @@ def query_model(prompt, system_prompt, max_tokens=200):
         {"role": "user", "content": prompt}
     ]
 
-    response = client.chat.completions.create(
-        model=MODEL_NAME,
-        messages=messages,
-        temperature=0.05,
-        max_tokens=max_tokens,
-    )
-    answer = response.choices[0].message.content.strip()
+    kwargs = {"model": MODEL_NAME, "messages": messages}
+    if _is_reasoning(MODEL_NAME):
+        kwargs["max_completion_tokens"] = max_tokens * 4
+        kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
+        if os.environ.get("OPENAI_SERVICE_TIER"):
+            kwargs["service_tier"] = os.environ["OPENAI_SERVICE_TIER"]
+    else:
+        kwargs["max_tokens"] = max_tokens
+        kwargs["temperature"] = temperature
+        if _provider(MODEL_NAME) == "gemini":
+            # Cap Gemini thinking spend; env-overridable (e.g. REASONING_EFFORT=none).
+            kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
+
+    response = client.chat.completions.create(**kwargs)
+    answer = (response.choices[0].message.content or "").strip()
     return re.sub(r"\s+", " ", answer)
 
 

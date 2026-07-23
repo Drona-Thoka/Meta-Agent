@@ -26,14 +26,11 @@ NUM_DOCTORS = 2
 NUM_TIEBREAKER = 1
 TEMP_DIFFERENCE = 0.65
 
-# One independent doctor per temperature. Doctor 1 is conservative (0.05),
-# each subsequent doctor is TEMP_DIFFERENCE hotter, capped at 1.0.
-TEMP_LIST = []
-for i in range(NUM_DOCTORS):
-    temp = 0.05 + TEMP_DIFFERENCE * i
-    if temp > 1.0:
-        break
-    TEMP_LIST.append(round(temp, 2))
+# Sampling-only diversity (decision 2026-07-22): reasoning models (e.g. o3) force
+# temperature=1, so for cross-tier comparability EVERY tier runs the redundant doctors at
+# temperature 1.0 -- doctors diverge through sampling alone, not through distinct
+# temperatures. TEMP_DIFFERENCE is retained for reference but no longer used.
+TEMP_LIST = [1.0] * NUM_DOCTORS
 
 
 K_Values = [1,3,5,7] # Can be any natural number
@@ -67,14 +64,43 @@ def debug_log(log):
     with open(os.path.join(BASE_LOG_DIR, "redundant_debug.json"), "w") as f:
         json.dump(log, f, indent=2)
 
+# --- Model/provider compat layer ---
+# MODEL_NAME picks the provider: OpenAI models (o*/gpt-*) use OPENAI_API_KEY on the default
+# endpoint, gemini-* uses GEMINI_API_KEY on Google's OpenAI-compatible endpoint, anything
+# else uses the QWEN_* envs (Groq or other OpenAI-compatible hosts).
+# Reasoning models (o1/o3/o4/gpt-5*) reject `temperature` and `max_tokens`: they get
+# `max_completion_tokens` (4x the visible cap, since hidden reasoning shares the budget),
+# reasoning_effort (REASONING_EFFORT env, default low), and optional service_tier
+# (OPENAI_SERVICE_TIER env, e.g. flex for the 50% discount). Verified against o3 2026-07-22.
+GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+def _provider(model):
+    m = (model or "").lower()
+    if m.startswith(("o1", "o3", "o4", "gpt-")):
+        return "openai"
+    if m.startswith("gemini"):
+        return "gemini"
+    return "custom"
+
+def _is_reasoning(model):
+    return (model or "").lower().startswith(("o1", "o3", "o4", "gpt-5"))
+
 _client = None
 
 def _get_client():
-    """Lazy module-level OpenAI client, reused across calls (avoids per-call connection setup)."""
+    """Lazy module-level client for MODEL_NAME's provider (reused across calls)."""
     global _client
     if _client is None:
-        _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
-                                base_url=os.environ.get("QWEN_BASE_URL"))
+        prov = _provider(MODEL_NAME)
+        if prov == "openai":
+            # Long timeout + retries: flex-tier calls can be slow and briefly resource-unavailable.
+            _client = openai.OpenAI(api_key=os.environ.get("OPENAI_API_KEY"), timeout=900.0, max_retries=5)
+        elif prov == "gemini":
+            _client = openai.OpenAI(api_key=os.environ.get("GEMINI_API_KEY"), base_url=GEMINI_OPENAI_BASE,
+                                    timeout=300.0, max_retries=5)
+        else:
+            _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
+                                    base_url=os.environ.get("QWEN_BASE_URL"))
     return _client
 
 def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
@@ -85,13 +111,21 @@ def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
         {"role": "user", "content": prompt}
     ]
 
-    response = client.chat.completions.create(
-        model=MODEL_NAME,
-        messages=messages,
-        temperature=temperature,
-        max_tokens=max_tokens,
-    )
-    answer = response.choices[0].message.content.strip()
+    kwargs = {"model": MODEL_NAME, "messages": messages}
+    if _is_reasoning(MODEL_NAME):
+        kwargs["max_completion_tokens"] = max_tokens * 4
+        kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
+        if os.environ.get("OPENAI_SERVICE_TIER"):
+            kwargs["service_tier"] = os.environ["OPENAI_SERVICE_TIER"]
+    else:
+        kwargs["max_tokens"] = max_tokens
+        kwargs["temperature"] = temperature
+        if _provider(MODEL_NAME) == "gemini":
+            # Cap Gemini thinking spend; env-overridable (e.g. REASONING_EFFORT=none).
+            kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
+
+    response = client.chat.completions.create(**kwargs)
+    answer = (response.choices[0].message.content or "").strip()
     return re.sub(r"\s+", " ", answer)
 
 def grade_diagnoses(diagnoses, correct_diagnosis):
