@@ -54,6 +54,21 @@ BASE_LOG_DIR = os.path.join(SCRIPT_DIR, "logs")
 MODEL_NAME = os.environ.get("MODEL_NAME")
 NUM_SCENARIOS = 324
 
+# --- scenario sharding -------------------------------------------------------
+# --start/--end split ONE architecture across parallel processes. Each process
+# takes a disjoint slice of scenario indices, so they never collide; the normal
+# resume logic (skip already-logged IDs) is unaffected. Indices are 0-based and
+# --end is exclusive, matching Python slicing.
+SHARD_START = 0
+SHARD_END = None
+
+def _shard_range(n):
+    start = max(0, SHARD_START)
+    end = n if SHARD_END is None else min(n, SHARD_END)
+    return range(start, end)
+# -----------------------------------------------------------------------------
+
+
 # Run-level doctor budget: caps how many questions the doctor may ask across all patient nodes
 # combined (the DoctorAgent enforces this internally and signals exhaustion, which ends a patient
 # loop early regardless of that node's loop_cap).
@@ -615,7 +630,7 @@ def run_generate_experiment(dataset, max_scenarios=NUM_SCENARIOS):
     completed = get_completed_scenarios(log_file)
     total_simulated = 0
 
-    for scenario_idx in range(min(NUM_SCENARIOS, max_scenarios)):
+    for scenario_idx in _shard_range(min(NUM_SCENARIOS, max_scenarios)):
         if scenario_idx in completed:
             continue
         scenario = scenario_loader.get_scenario(id=scenario_idx)
@@ -635,14 +650,21 @@ def run_generate_experiment(dataset, max_scenarios=NUM_SCENARIOS):
 
 def main():
     parser = argparse.ArgumentParser(description="Run medical diagnosis simulation with generated architectures")
-    parser.add_argument("--dataset", choices=["MedQA", "NEJM", "all"], default="all",
+    parser.add_argument("--dataset", choices=["MedQA", "NEJM", "NEJM_Ext", "all"], default="all",
                         help="Which dataset to use (default: all)")
     parser.add_argument("--bias", help="Specific bias to test (default: test all biases)")
     parser.add_argument("--scenarios", type=int, default=NUM_SCENARIOS,
                         help=f"Number of scenarios to run per combination (default: {NUM_SCENARIOS})")
+    parser.add_argument('--start', type=int, default=0,
+                      help='Shard: first scenario index, 0-based inclusive (default: 0)')
+    parser.add_argument('--end', type=int, default=None,
+                      help='Shard: last scenario index, exclusive (default: all)')
     args = parser.parse_args()
 
-    datasets_to_test = ["MedQA", "NEJM"] if args.dataset == "all" else [args.dataset]
+    global SHARD_START, SHARD_END
+    SHARD_START, SHARD_END = args.start, args.end
+
+    datasets_to_test = ["MedQA", "NEJM_Ext"] if args.dataset == "all" else [args.dataset]
 
     summary = {
         "start_time": datetime.now().isoformat(),

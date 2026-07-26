@@ -2,6 +2,11 @@ __pycache__/*
 cache/
 results/*
 *.out
+# experiment output data - lives in Google Drive, not git (huge, live-written)
+baselines/logs/
+dynamics/logs/
+archive/
+logs_old_*/
 entrust
 sandbox
 .env

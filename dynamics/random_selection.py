@@ -240,7 +240,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Random baseline selection (uniform pick; reads baseline logs, no LLM calls)"
     )
-    parser.add_argument('--dataset', choices=['MedQA', 'NEJM', 'all'], default='all',
+    parser.add_argument('--dataset', choices=['MedQA', 'NEJM', 'NEJM_Ext', 'all'], default='all',
                         help='Which dataset to use (default: all)')
     parser.add_argument('--scenarios', type=int, default=NUM_SCENARIOS,
                         help=f'Max scenario id to consider (default: {NUM_SCENARIOS})')
@@ -248,7 +248,7 @@ def main():
                         help=f'Per-scenario pick seed (default: {DEFAULT_SEED})')
     args = parser.parse_args()
 
-    datasets_to_test = ['MedQA', 'NEJM'] if args.dataset == 'all' else [args.dataset]
+    datasets_to_test = ['MedQA', 'NEJM_Ext'] if args.dataset == 'all' else [args.dataset]
 
     summary = {
         "start_time": datetime.now().isoformat(),

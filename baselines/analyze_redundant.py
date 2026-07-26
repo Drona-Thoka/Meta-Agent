@@ -3,7 +3,7 @@ import os
 import numpy as np
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DATASETS = ["MedQA", "NEJM"]
+DATASETS = ["MedQA", "NEJM_Ext"]
 K_VALUES = [1, 3, 5, 7]
 TOP_K = max(K_VALUES)
 

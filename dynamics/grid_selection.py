@@ -97,7 +97,10 @@ def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
 
     kwargs = {"model": MODEL_NAME, "messages": messages}
     if _is_reasoning(MODEL_NAME):
-        kwargs["max_completion_tokens"] = max_tokens * 4
+        # Generous reasoning budget: hidden reasoning shares the completion cap, so a 4x cap
+        # starved big-history calls into empty replies on o4-mini. Billed only for tokens
+        # actually generated, so a high ceiling is ~free but prevents empty responses.
+        kwargs["max_completion_tokens"] = max(1500, max_tokens * 8)
         kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
         if os.environ.get("OPENAI_SERVICE_TIER"):
             kwargs["service_tier"] = os.environ["OPENAI_SERVICE_TIER"]
@@ -521,13 +524,13 @@ def main():
     parser = argparse.ArgumentParser(
         description="Grid-based controller selection (reads baseline logs, no live runs)"
     )
-    parser.add_argument('--dataset', choices=['MedQA', 'NEJM', 'all'], default='all',
+    parser.add_argument('--dataset', choices=['MedQA', 'NEJM', 'NEJM_Ext', 'all'], default='all',
                         help='Which dataset to use (default: all)')
     parser.add_argument('--scenarios', type=int, default=NUM_SCENARIOS,
                         help=f'Max scenario id to consider (default: {NUM_SCENARIOS})')
     args = parser.parse_args()
 
-    datasets_to_test = ['MedQA', 'NEJM'] if args.dataset == 'all' else [args.dataset]
+    datasets_to_test = ['MedQA', 'NEJM_Ext'] if args.dataset == 'all' else [args.dataset]
 
     summary = {
         "start_time": datetime.now().isoformat(),
