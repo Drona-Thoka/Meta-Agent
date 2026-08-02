@@ -45,20 +45,30 @@ ARCH_ORDER = ["solo", "handoff", "redundant", "hierarchical", "adversarial"]
 
 # --- Utility Functions ---
 def log_scenario_data(data, log_file):
-    """Log data to a specific log file"""
+    """Log data to a specific log file (retries on transient file locks; atomic write)."""
+    import time as _time
     if isinstance(data.get("timestamp"), datetime):
         data["timestamp"] = data["timestamp"].isoformat()
 
-    existing_data = []
-    if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
-        with open(log_file, 'r') as f:
-            existing_data = json.load(f)
-            if not isinstance(existing_data, list):
-                existing_data = []
-
-    existing_data.append(data)
-    with open(log_file, 'w') as f:
-        json.dump(existing_data, f, indent=2)
+    last_err = None
+    for _attempt in range(12):
+        try:
+            existing_data = []
+            if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
+                with open(log_file, 'r') as f:
+                    existing_data = json.load(f)
+                if not isinstance(existing_data, list):
+                    existing_data = []
+            existing_data.append(data)
+            tmp = log_file + ".tmp"
+            with open(tmp, 'w') as f:
+                json.dump(existing_data, f, indent=2)
+            os.replace(tmp, log_file)
+            return
+        except PermissionError as e:
+            last_err = e
+            _time.sleep(1.0 + _attempt)
+    raise last_err
 
 
 def get_completed_scenarios(log_file):

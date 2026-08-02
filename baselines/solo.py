@@ -82,6 +82,20 @@ def _get_client():
                                     base_url=os.environ.get("QWEN_BASE_URL"))
     return _client
 
+def _log_token_usage(response):
+    """Append one JSONL line of measured token usage per call (append-only; shard-safe)."""
+    try:
+        u = response.usage
+        rec = {"ts": datetime.now().isoformat(), "model": MODEL_NAME,
+               "prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens,
+               "total_tokens": u.total_tokens}
+        os.makedirs(BASE_LOG_DIR, exist_ok=True)
+        with open(os.path.join(BASE_LOG_DIR, "token_usage.jsonl"), "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except Exception:
+        pass  # never let accounting break a run
+
+
 def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
     client = _get_client()
 
@@ -107,6 +121,7 @@ def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
             kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
 
     response = client.chat.completions.create(**kwargs)
+    _log_token_usage(response)
     answer = (response.choices[0].message.content or "").strip()
     return re.sub(r"\s+", " ", answer)
 
@@ -137,21 +152,31 @@ def get_log_file(dataset, config_name):
     return os.path.join(BASE_LOG_DIR, f"{dataset}_{config_name}_log.json")
 
 def log_scenario_data(data, log_file):
-    """Log data to a specific log file"""
+    """Log data to a specific log file (retries on transient file locks; atomic write)."""
+    import time as _time
     # Ensure datetime is serializable
     if isinstance(data.get("timestamp"), datetime):
         data["timestamp"] = data["timestamp"].isoformat()
 
-    existing_data = []
-    if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
-        with open(log_file, 'r') as f:
-            existing_data = json.load(f)
-            if not isinstance(existing_data, list):
-                existing_data = []
-
-    existing_data.append(data)
-    with open(log_file, 'w') as f:
-        json.dump(existing_data, f, indent=2)
+    last_err = None
+    for _attempt in range(12):
+        try:
+            existing_data = []
+            if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
+                with open(log_file, 'r') as f:
+                    existing_data = json.load(f)
+                if not isinstance(existing_data, list):
+                    existing_data = []
+            existing_data.append(data)
+            tmp = f"{log_file}.{os.getpid()}.tmp"
+            with open(tmp, 'w') as f:
+                json.dump(existing_data, f, indent=2)
+            os.replace(tmp, log_file)
+            return
+        except PermissionError as e:
+            last_err = e
+            _time.sleep(1.0 + _attempt)
+    raise last_err
 
 def get_completed_scenarios(log_file):
     """Get list of scenario IDs that have already been completed"""

@@ -123,6 +123,20 @@ def _get_client():
                                     base_url=os.environ.get("QWEN_BASE_URL"))
     return _client
 
+def _log_token_usage(response):
+    """Append one JSONL line of measured token usage per call (append-only; shard-safe)."""
+    try:
+        u = response.usage
+        rec = {"ts": datetime.now().isoformat(), "model": MODEL_NAME,
+               "prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens,
+               "total_tokens": u.total_tokens}
+        os.makedirs(BASE_LOG_DIR, exist_ok=True)
+        with open(os.path.join(BASE_LOG_DIR, "token_usage.jsonl"), "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except Exception:
+        pass  # never let accounting break a run
+
+
 def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
     client = _get_client()
 
@@ -148,6 +162,7 @@ def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
             kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
 
     response = client.chat.completions.create(**kwargs)
+    _log_token_usage(response)
     answer = (response.choices[0].message.content or "").strip()
     return re.sub(r"\s+", " ", answer)
 

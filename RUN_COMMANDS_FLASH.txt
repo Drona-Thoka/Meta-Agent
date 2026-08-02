@@ -1,0 +1,137 @@
+===============================================================================
+ RUN COMMANDS  -  Meta-Agent FLASH-LITE re-run  (gemini-3.1-flash-lite)
+ Grid: MedQA 214 + NEJM_Ext 120 = 334 scenarios per architecture
+ Robustness re-run of the full study on a second, non-reasoning model.
+ Everything is RESUMABLE: re-running any command skips already-logged scenarios.
+===============================================================================
+
+-------------------------------------------------------------------------------
+ STEP 0 - ONE-TIME, BEFORE ANYTHING (do this the moment you have the key)
+-------------------------------------------------------------------------------
+Add your Gemini key to .env (new line):
+    GEMINI_API_KEY="AIza...your key..."
+
+The compat layer auto-routes gemini-* model names to Google's OpenAI-compatible
+endpoint using GEMINI_API_KEY - no code change needed.
+
+
+-------------------------------------------------------------------------------
+ STEP 1 - PASTE THIS FIRST IN EVERY NEW TERMINAL
+-------------------------------------------------------------------------------
+cd C:\Users\Thoka\OneDrive\Drona\Meta-Agent
+$env:MODEL_NAME="gemini-3.1-flash-lite"; $env:REASONING_EFFORT="low"; $env:HF_HUB_OFFLINE="1"
+
+Notes:
+ * NO $env:OPENAI_SERVICE_TIER - flex is an OpenAI-only thing; ignored for gemini.
+ * Flash-Lite is non-reasoning, so temperature/max_tokens apply and there are NO
+   billed reasoning tokens (the o4-mini cost driver is gone).
+ * REASONING_EFFORT is sent to Gemini as a thinking-budget hint. If STEP 2's
+   smoke test errors on that param, set $env:REASONING_EFFORT="none" and retry.
+
+
+-------------------------------------------------------------------------------
+ STEP 2 - ARCHIVE THE o4-mini LOGS  (REQUIRED - protects the ~$1k results)
+-------------------------------------------------------------------------------
+Run ONCE, before launching. Renames the old logs out of the way; Flash writes
+fresh into new logs/ dirs, and selection/analysis auto-read the new baselines.
+
+if (Test-Path baselines/logs) { Rename-Item baselines/logs ("logs_old_o4mini_" + (Get-Date -Format yyyyMMdd)) }
+if (Test-Path dynamics/logs)  { Rename-Item dynamics/logs  ("logs_old_o4mini_" + (Get-Date -Format yyyyMMdd)) }
+
+(The `logs_old_` prefix matters: .gitignore ignores `logs_old_*/`, so the archived
+ o4-mini logs stay out of git. Do NOT rename to a name that isn't `logs_old_*`.)
+
+
+-------------------------------------------------------------------------------
+ STEP 3 - SMOKE TEST FIRST  (2 min - do NOT skip; validates the swap)
+-------------------------------------------------------------------------------
+python baselines/solo.py --dataset MedQA    --scenarios 1
+python baselines/solo.py --dataset NEJM_Ext --scenarios 1
+
+Confirm ALL of:
+ [ ] no error (esp. that Google's endpoint accepted the reasoning_effort param)
+ [ ] baselines/logs/MedQA_Minimalist_log.json has 1 entry with Top_k / is_correct
+ [ ] baselines/logs/token_usage.jsonl appeared with prompt_tokens/completion_tokens
+Optional sharded-write check (proves the atomic-log fix):
+python baselines/handoff.py --dataset MedQA --start 0 --end 2   # in terminal A
+python baselines/handoff.py --dataset MedQA --start 2 --end 4   # in terminal B (same time)
+   -> MedQA_handoff_log.json must stay valid JSON with entries from both.
+
+
+===============================================================================
+ NIGHT MODE  -  8 processes  (close Chrome first).  One terminal each;
+ paste STEP 1 in each terminal before its command.
+ --start/--end are PER-DATASET indices (MedQA=214, NEJM_Ext=120), never
+ "--dataset all --start N". No autoclicker (sleep=Never; it just closes terminals).
+===============================================================================
+
+--- handoff = critical path, 3 terminals (balanced, per-dataset) --------------
+[1] python baselines/handoff.py --dataset MedQA    --start 0   --end 107
+[2] python baselines/handoff.py --dataset MedQA    --start 107 --end 214
+[3] python baselines/handoff.py --dataset NEJM_Ext
+
+--- the other arms, one terminal each -----------------------------------------
+[4] python baselines/hierarchical.py --dataset all
+[5] python baselines/redundant.py    --dataset all
+[6] python baselines/adversarial.py  --dataset all
+[7] python baselines/solo.py         --dataset all
+[8] python dynamics/adjust.py        --dataset all
+
+--- generator (dynamics) - run when a slot frees; cheap ------------------------
+    python dynamics/generator.py --dataset all
+
+If a slot frees up, split hierarchical too (2nd-slowest arm):
+    python baselines/hierarchical.py --dataset MedQA --start 0   --end 107
+    python baselines/hierarchical.py --dataset MedQA --start 107 --end 214
+    python baselines/hierarchical.py --dataset NEJM_Ext
+
+Crash-restart wrapper (optional, Git Bash): survives transient 429s / drops -
+    bash supervise.sh python baselines/handoff.py --dataset NEJM_Ext
+
+
+===============================================================================
+ SELECTION FAMILY  -  ONLY after ALL 5 baselines are 100% done
+ (needs every baseline log present; ~1 hour total, cheap)
+===============================================================================
+python dynamics/grid_selection.py   --dataset all
+python dynamics/oracle_selection.py --dataset all
+python dynamics/random_selection.py --dataset all
+
+
+===============================================================================
+ ANALYSIS  -  after everything finishes
+===============================================================================
+python baselines/analyze_solo.py           # now implemented (was empty)
+python baselines/analyze_handoff.py
+python baselines/analyze_hierarchical.py
+python baselines/analyze_redundant.py
+python baselines/analyze_adversarial.py
+
+MEASURED cost/tokens this run (no more guessing):
+python analyze_tokens.py
+   Defaults to Flash-Lite pricing ($0.25/M in, $1.50/M out). Sums every
+   */logs/token_usage.jsonl and prints tokens + dollars by file, model, total.
+
+
+===============================================================================
+ EXPECTED TIMELINE & COST  (Flash-Lite)
+===============================================================================
+Flash-Lite has no hidden reasoning and low per-call latency, so wall-clock
+should be SEVERAL-FOLD faster than the o4-mini run (that run was latency-bound).
+Get measured per-arm timing before committing to a schedule:
+    python calibrate_runtime.py
+
+Cost is MEASURED this time - run analyze_tokens.py after (or mid-) run. Expect
+well below the o4-mini ~$1k: cheaper rates ($0.25/$1.50 vs $0.55/$2.20 flex) AND
+zero billed reasoning tokens.
+
+
+===============================================================================
+ MONITORING  (same as before)
+===============================================================================
+* Progress:
+    Get-ChildItem baselines/logs, dynamics/logs -Filter *.json |
+      Select-Object Name, Length, LastWriteTime
+* RAM: keep Task Manager -> Performance -> Memory "Available" above ~1 GB.
+* A crashed terminal is harmless - re-run its exact command (resumable).
+* Live cost check any time:  python analyze_tokens.py

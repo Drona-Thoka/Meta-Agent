@@ -19,6 +19,12 @@ $env:HF_HUB_OFFLINE    = "1"        # use the local SentenceTransformer cache
 Model swap is just `$env:MODEL_NAME` — `gemini-3-flash` (needs `GEMINI_API_KEY` in `.env`),
 any Groq model (keeps `QWEN_*`), etc. The compat layer routes provider + params automatically.
 
+> **Flash-Lite re-run:** paste-ready commands are in `RUN_COMMANDS_FLASH.txt`
+> (`gemini-3.1-flash-lite`, full 8 arms). Every `query_model` now logs `response.usage` to
+> `*/logs/token_usage.jsonl`; run `python analyze_tokens.py` for measured cost. The 5 baselines'
+> `log_scenario_data` is now atomic + retry-safe (was racy under sharding), and
+> `analyze_solo.py` is implemented (was empty).
+
 ## 1. Archive pre-existing logs (once, before baselines)
 
 Existing baseline logs predate the bug-fixes AND the model, so regenerate from scratch:
