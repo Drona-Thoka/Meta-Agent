@@ -13,7 +13,7 @@ load_dotenv()
 
 # --- Constants ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-BASE_LOG_DIR = os.path.join(SCRIPT_DIR, "logs")
+BASE_LOG_DIR = os.path.join(SCRIPT_DIR, os.environ.get("LOG_SUBDIR", "logs"))
 MODEL_NAME = os.environ.get("MODEL_NAME") 
 
 # --- Simulation Configuration Constants + Metrics---

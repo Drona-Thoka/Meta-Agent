@@ -5,6 +5,9 @@ results/*
 # experiment output data - lives in Google Drive, not git (huge, live-written)
 baselines/logs/
 dynamics/logs/
+# per-model LOG_SUBDIR output trees (e.g. logs_flash) - also data, keep out of git
+baselines/logs_*/
+dynamics/logs_*/
 archive/
 logs_old_*/
 entrust

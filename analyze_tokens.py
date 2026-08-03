@@ -17,7 +17,7 @@ PRICE_OUT_PER_M = float(os.environ.get("PRICE_OUT_PER_M", "1.50"))
 
 
 def _iter_records():
-    for path in sorted(glob.glob(os.path.join(REPO_ROOT, "*", "logs", "token_usage.jsonl"))):
+    for path in sorted(glob.glob(os.path.join(REPO_ROOT, "*", os.environ.get("LOG_SUBDIR", "logs"), "token_usage.jsonl"))):
         rel = os.path.relpath(path, REPO_ROOT)
         with open(path, "r") as f:
             for line in f:
@@ -42,7 +42,11 @@ def main():
 
     for rel, rec in _iter_records():
         pin = rec.get("prompt_tokens") or 0
-        pout = rec.get("completion_tokens") or 0
+        ptot = rec.get("total_tokens") or 0
+        # Gemini bills "thinking" tokens at the output rate but reports them in
+        # total_tokens, NOT completion_tokens. Bill everything above prompt as output
+        # so hidden thinking tokens are counted; fall back to completion if total is absent.
+        pout = max(rec.get("completion_tokens") or 0, ptot - pin)
         for bucket in (by_file.setdefault(rel, [0, 0, 0]),
                        by_model.setdefault(rec.get("model", "?"), [0, 0, 0]),
                        total):

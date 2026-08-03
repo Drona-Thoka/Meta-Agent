@@ -6,80 +6,86 @@
 ===============================================================================
 
 -------------------------------------------------------------------------------
- STEP 0 - ONE-TIME AUTH  (Vertex AI + service-account key, to spend $300 credits)
+ STEP 0 - ONE-TIME AUTH  (Vertex AI + gcloud ADC login, to spend $300 credits)
 -------------------------------------------------------------------------------
 The $300 promo is Google CLOUD credit, spent via VERTEX AI - NOT the AI Studio
-Gemini API key. We authenticate with a SERVICE-ACCOUNT KEY (a form of ADC) so
-there's no browser login to babysit across the multi-day run. One-time setup:
+Gemini API key. Service-account KEYS are blocked by the org policy
+`iam.disableServiceAccountKeyCreation` (Google "Secure by Default", now on even
+for personal accounts), so we authenticate with USER credentials via gcloud ADC
+login - no key file. One-time setup:
 
   1. Python auth lib (ALREADY installed): pip install google-auth
-  2. In the GCP console, in the project that has the $300 billing account:
-       - Enable the "Vertex AI API".
-       - IAM & Admin -> Service Accounts -> Create service account.
-       - Grant it role "Vertex AI User"  (roles/aiplatform.user).
-       - Open it -> Keys -> Add key -> Create new key -> JSON -> download.
-  3. Save that JSON OUTSIDE the repo (NEVER commit it), e.g.
-       C:\Users\Thoka\gcp-vertex-key.json
-  4. Done - no gcloud needed. google.auth.default() reads the key via the
-     GOOGLE_APPLICATION_CREDENTIALS env var set in STEP 1.
+  2. Install the Google Cloud CLI (gcloud):
+       https://dl.google.com/dl/cloudsdk/channels/rapid/GoogleCloudSDKInstaller.exe
+  3. Enable the "Vertex AI API" in the project that holds the $300 billing:
+       https://console.cloud.google.com/apis/library/aiplatform.googleapis.com
+  4. Log in for ADC (opens a browser; sign in + Allow):
+       gcloud auth application-default login
+       gcloud auth application-default set-quota-project YOUR_PROJECT_ID
+     This writes %APPDATA%\gcloud\application_default_credentials.json, which
+     google.auth.default() auto-discovers. NO GOOGLE_APPLICATION_CREDENTIALS.
 
 The compat layer routes gemini-* through Vertex's OpenAI-compatible endpoint
-whenever GCP_PROJECT is set (STEP 1); it mints/refreshes a Vertex token per call
-from the service-account key. Leave GCP_PROJECT unset and set GEMINI_API_KEY
-instead to use the AI Studio path (does NOT draw down the $300 credits).
+whenever GCP_PROJECT is set (STEP 1); it mints/refreshes a Vertex ADC token per
+call. Leave GCP_PROJECT unset and set GEMINI_API_KEY instead to use the AI Studio
+path (does NOT draw down the $300 credits).
+
+Note: the ADC login persists a refresh token, so it survives the multi-day run
+without re-login. If a run ever 401s mid-way, re-run `gcloud auth
+application-default login` and restart the crashed command (resumable).
 
 
 -------------------------------------------------------------------------------
  STEP 1 - PASTE THIS FIRST IN EVERY NEW TERMINAL
 -------------------------------------------------------------------------------
 cd C:\Users\Thoka\OneDrive\Drona\Meta-Agent
-$env:MODEL_NAME="gemini-3.1-flash-lite"; $env:REASONING_EFFORT="low"; $env:HF_HUB_OFFLINE="1"
-$env:GCP_PROJECT="YOUR_PROJECT_ID"; $env:GCP_LOCATION="global"   # <- switches to Vertex/ADC
-$env:GOOGLE_APPLICATION_CREDENTIALS="C:\Users\Thoka\gcp-vertex-key.json"   # the STEP 0 key
+$env:MODEL_NAME="google/gemini-3.1-flash-lite"; $env:REASONING_EFFORT="low"; $env:HF_HUB_OFFLINE="1"
+$env:GCP_PROJECT="project-03037688-44c9-4747-b6e"; $env:GCP_LOCATION="global"  # <- Vertex/ADC
+$env:LOG_SUBDIR="logs_flash"   # <- writes to baselines/logs_flash + dynamics/logs_flash
 
 Notes:
+ * MODEL_NAME MUST be the publisher form "google/gemini-3.1-flash-lite" on Vertex's
+   openapi endpoint. The bare "gemini-3.1-flash-lite" gets a 400 "Malformed
+   publisher model ... expected '<publisher>/<model>'". (VERIFIED 2026-08-03.)
  * GCP_PROJECT is the switch: set it -> Vertex ($300 credits); unset it ->
-   AI Studio GEMINI_API_KEY. GCP_LOCATION defaults to "global" (a region like
-   "us-central1" also works if flash-lite is served there).
- * GOOGLE_APPLICATION_CREDENTIALS points at the STEP 0 service-account JSON key.
-   Keep that file OUTSIDE the repo so it never gets committed.
- * If MODEL_NAME="gemini-3.1-flash-lite" is rejected by Vertex, try the publisher
-   form MODEL_NAME="google/gemini-3.1-flash-lite" (compat layer accepts both).
+   AI Studio GEMINI_API_KEY. GCP_LOCATION defaults to "global".
+ * LOG_SUBDIR keeps the Flash run in its OWN log tree (logs_flash) so it can NEVER
+   collide with the o4-mini logs in logs/. Every runner, selection, and analyze
+   script reads LOG_SUBDIR, so it MUST be set identically in every terminal
+   (including for the selection/analysis steps). Unset -> defaults to "logs".
+ * Auth is the STEP 0 ADC login - NO GOOGLE_APPLICATION_CREDENTIALS, no key file.
+   google.auth.default() auto-discovers %APPDATA%\gcloud\application_default_credentials.json.
  * NO $env:OPENAI_SERVICE_TIER - flex is an OpenAI-only thing; ignored for gemini.
- * Flash-Lite is non-reasoning, so temperature/max_tokens apply and there are NO
-   billed reasoning tokens (the o4-mini cost driver is gone).
- * REASONING_EFFORT is sent to Gemini as a thinking-budget hint. If STEP 2's
-   smoke test errors on that param, set $env:REASONING_EFFORT="none" and retry.
+ * Flash-Lite still emits ~140 "thinking" tokens/call at REASONING_EFFORT="low"
+   (billed at the output rate; analyze_tokens.py counts them via total_tokens).
+   Set REASONING_EFFORT="none" to cut those + latency if you want; "low" is fine
+   and was used for the smoke test.
 
 
 -------------------------------------------------------------------------------
- STEP 2 - ARCHIVE THE o4-mini LOGS  (REQUIRED - protects the ~$1k results)
+ STEP 2 - (NO ARCHIVE NEEDED)  o4-mini logs are protected by LOG_SUBDIR
 -------------------------------------------------------------------------------
-Run ONCE, before launching. Renames the old logs out of the way; Flash writes
-fresh into new logs/ dirs, and selection/analysis auto-read the new baselines.
-
-if (Test-Path baselines/logs) { Rename-Item baselines/logs ("logs_old_o4mini_" + (Get-Date -Format yyyyMMdd)) }
-if (Test-Path dynamics/logs)  { Rename-Item dynamics/logs  ("logs_old_o4mini_" + (Get-Date -Format yyyyMMdd)) }
-
-(The `logs_old_` prefix matters: .gitignore ignores `logs_old_*/`, so the archived
- o4-mini logs stay out of git. Do NOT rename to a name that isn't `logs_old_*`.)
+Nothing to rename. LOG_SUBDIR="logs_flash" (STEP 1) sends every Flash read/write
+to logs_flash/, so the o4-mini results in logs/ are never touched. Leave them.
+(The old rename-to-logs_old_* archive step is obsolete - skip it.)
 
 
 -------------------------------------------------------------------------------
- STEP 3 - SMOKE TEST FIRST  (2 min - do NOT skip; validates the swap)
+ STEP 3 - SMOKE TEST  (already DONE 2026-08-03 - green; re-run any time to re-verify)
 -------------------------------------------------------------------------------
 python baselines/solo.py --dataset MedQA    --scenarios 1
 python baselines/solo.py --dataset NEJM_Ext --scenarios 1
 
-Confirm ALL of:
- [ ] no auth error (401/403 => ADC not logged in or Vertex AI API not enabled;
+Confirm ALL of (all PASSED on 2026-08-03):
+ [x] no auth error (401/403 => ADC not logged in or Vertex AI API not enabled;
      re-run STEP 0's `gcloud auth application-default login`)
- [ ] no model error (404/"model not found" => try MODEL_NAME="google/gemini-3.1-flash-lite"
-     or a different GCP_LOCATION where flash-lite is served)
- [ ] Google's endpoint accepted the reasoning_effort param (else REASONING_EFFORT="none")
- [ ] baselines/logs/MedQA_Minimalist_log.json has 1 entry with Top_k / is_correct
- [ ] baselines/logs/token_usage.jsonl appeared with prompt_tokens/completion_tokens
+ [x] no model error (400 "Malformed publisher model" => use MODEL_NAME with the
+     google/ prefix; 404 => try a different GCP_LOCATION where flash-lite is served)
+ [x] Google's endpoint accepted the reasoning_effort param (else REASONING_EFFORT="none")
+ [x] baselines/logs_flash/MedQA_Minimalist_log.json has an entry with Top_k / is_correct
+ [x] baselines/logs_flash/token_usage.jsonl appeared with prompt/completion/total tokens
  [ ] the call shows up in GCP console -> Billing -> credits are being drawn from the $300
+     (only you can see this - please glance at it before the full launch)
 Optional sharded-write check (proves the atomic-log fix):
 python baselines/handoff.py --dataset MedQA --start 0 --end 2   # in terminal A
 python baselines/handoff.py --dataset MedQA --start 2 --end 4   # in terminal B (same time)

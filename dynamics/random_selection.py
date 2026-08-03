@@ -24,9 +24,9 @@ import argparse
 # --- Constants ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
-BASE_LOG_DIR = os.path.join(SCRIPT_DIR, "logs")
+BASE_LOG_DIR = os.path.join(SCRIPT_DIR, os.environ.get("LOG_SUBDIR", "logs"))
 # The baselines write their per-scenario logs next to themselves, not in dynamics/logs.
-BASELINE_LOG_DIR = os.path.join(REPO_ROOT, "baselines", "logs")
+BASELINE_LOG_DIR = os.path.join(REPO_ROOT, "baselines", os.environ.get("LOG_SUBDIR", "logs"))
 
 NUM_SCENARIOS = 324   # Minimum 50 scenarios per dataset combo
 DEFAULT_SEED = 0

@@ -10,7 +10,7 @@ TOP_K = max(K_VALUES)
 
 def log_path(dataset):
     # Matches the naming used by redundant.py's get_log_file()
-    return os.path.join(SCRIPT_DIR, "logs", f"{dataset}_redundant_log.json")
+    return os.path.join(SCRIPT_DIR, os.environ.get("LOG_SUBDIR", "logs"), f"{dataset}_redundant_log.json")
 
 
 def new_metrics():

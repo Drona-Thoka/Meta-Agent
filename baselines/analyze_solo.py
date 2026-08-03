@@ -9,7 +9,7 @@ K_VALUES = [1, 3, 5, 7]
 
 def log_path(dataset):
     # Matches the naming used by solo.py's get_log_file() (config_name = "Minimalist")
-    return os.path.join(SCRIPT_DIR, "logs", f"{dataset}_Minimalist_log.json")
+    return os.path.join(SCRIPT_DIR, os.environ.get("LOG_SUBDIR", "logs"), f"{dataset}_Minimalist_log.json")
 
 
 def new_metrics():
