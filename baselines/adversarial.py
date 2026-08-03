@@ -65,11 +65,39 @@ def debug_log(log):
 # (OPENAI_SERVICE_TIER env, e.g. flex for the 50% discount). Verified against o3 2026-07-22.
 GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
+# Vertex AI (ADC) path: set GCP_PROJECT (+ optional GCP_LOCATION, default "global") to route
+# gemini-* through Vertex's OpenAI-compatible endpoint so calls bill Google Cloud credits.
+# Auth is Application Default Credentials -- run `gcloud auth application-default login` once;
+# the ~1h access token is refreshed before each call. Leave GCP_PROJECT unset to keep the AI
+# Studio GEMINI_API_KEY path. Requires `pip install google-auth`.
+_gcp_creds = None
+
+def _use_vertex():
+    return bool(os.environ.get("GCP_PROJECT"))
+
+def _vertex_base():
+    loc = os.environ.get("GCP_LOCATION", "global")
+    host = "aiplatform.googleapis.com" if loc == "global" else f"{loc}-aiplatform.googleapis.com"
+    return (f"https://{host}/v1beta1/projects/{os.environ['GCP_PROJECT']}"
+            f"/locations/{loc}/endpoints/openapi")
+
+def _vertex_token():
+    """Fresh ADC access token for Vertex (cached credentials; refreshed on ~1h expiry)."""
+    global _gcp_creds
+    import google.auth
+    from google.auth.transport.requests import Request
+    if _gcp_creds is None:
+        _gcp_creds, _ = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"])
+    if not _gcp_creds.valid:
+        _gcp_creds.refresh(Request())
+    return _gcp_creds.token
+
 def _provider(model):
     m = (model or "").lower()
     if m.startswith(("o1", "o3", "o4", "gpt-")):
         return "openai"
-    if m.startswith("gemini"):
+    if m.startswith(("gemini", "google/gemini")):
         return "gemini"
     return "custom"
 
@@ -87,8 +115,12 @@ def _get_client():
             # Long timeout + retries: flex-tier calls can be slow and briefly resource-unavailable.
             _client = openai.OpenAI(api_key=os.environ.get("OPENAI_API_KEY"), timeout=900.0, max_retries=5)
         elif prov == "gemini":
-            _client = openai.OpenAI(api_key=os.environ.get("GEMINI_API_KEY"), base_url=GEMINI_OPENAI_BASE,
-                                    timeout=300.0, max_retries=5)
+            if _use_vertex():
+                _client = openai.OpenAI(api_key=_vertex_token(), base_url=_vertex_base(),
+                                        timeout=300.0, max_retries=5)
+            else:
+                _client = openai.OpenAI(api_key=os.environ.get("GEMINI_API_KEY"), base_url=GEMINI_OPENAI_BASE,
+                                        timeout=300.0, max_retries=5)
         else:
             _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
                                     base_url=os.environ.get("QWEN_BASE_URL"))
@@ -132,6 +164,8 @@ def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
             # Cap Gemini thinking spend; env-overridable (e.g. REASONING_EFFORT=none).
             kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
 
+    if _provider(MODEL_NAME) == "gemini" and _use_vertex():
+        client.api_key = _vertex_token()  # refresh ~1h-expiry ADC token before each call
     response = client.chat.completions.create(**kwargs)
     _log_token_usage(response)
     answer = (response.choices[0].message.content or "").strip()

@@ -7,3 +7,4 @@ datasets
 anthropic
 langgraph
 langchain-core
+google-auth  # only for the Vertex AI (ADC) gemini path; `gcloud auth application-default login`
