@@ -12,3 +12,7 @@ sandbox
 .env
 .pyc
 .claude
+# GCP service-account keys - NEVER commit (keep the real one outside the repo)
+*service-account*.json
+*gcp*key*.json
+gcp-vertex-key.json

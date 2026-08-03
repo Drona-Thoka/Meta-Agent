@@ -6,28 +6,27 @@
 ===============================================================================
 
 -------------------------------------------------------------------------------
- STEP 0 - ONE-TIME AUTH  (Vertex AI + ADC, to spend the $300 GCP credits)
+ STEP 0 - ONE-TIME AUTH  (Vertex AI + service-account key, to spend $300 credits)
 -------------------------------------------------------------------------------
 The $300 promo is Google CLOUD credit, spent via VERTEX AI - NOT the AI Studio
-Gemini API key. Vertex authenticates with Application Default Credentials (ADC),
-so there is no key to paste into .env. One-time setup:
+Gemini API key. We authenticate with a SERVICE-ACCOUNT KEY (a form of ADC) so
+there's no browser login to babysit across the multi-day run. One-time setup:
 
-  1. Install the gcloud CLI (Google Cloud SDK) and the Python auth lib:
-         pip install google-auth
-     (gcloud installer: https://cloud.google.com/sdk/docs/install)
-  2. Create/pick a GCP project with the $300 billing account attached, then in
-     that project's console enable the "Vertex AI API".
-  3. Log in so ADC has credentials (run these YOURSELF in a normal terminal -
-     they open a browser; prefix with `! ` here if you want them in-session):
-         gcloud auth application-default login
-         gcloud config set project YOUR_PROJECT_ID
-  4. Sanity check the token works:
-         gcloud auth application-default print-access-token   # prints ya29...
+  1. Python auth lib (ALREADY installed): pip install google-auth
+  2. In the GCP console, in the project that has the $300 billing account:
+       - Enable the "Vertex AI API".
+       - IAM & Admin -> Service Accounts -> Create service account.
+       - Grant it role "Vertex AI User"  (roles/aiplatform.user).
+       - Open it -> Keys -> Add key -> Create new key -> JSON -> download.
+  3. Save that JSON OUTSIDE the repo (NEVER commit it), e.g.
+       C:\Users\Thoka\gcp-vertex-key.json
+  4. Done - no gcloud needed. google.auth.default() reads the key via the
+     GOOGLE_APPLICATION_CREDENTIALS env var set in STEP 1.
 
 The compat layer routes gemini-* through Vertex's OpenAI-compatible endpoint
-whenever GCP_PROJECT is set (STEP 1); it refreshes the ~1h ADC token per call.
-Leave GCP_PROJECT unset and set GEMINI_API_KEY instead to use the AI Studio path
-(does NOT draw down the $300 credits).
+whenever GCP_PROJECT is set (STEP 1); it mints/refreshes a Vertex token per call
+from the service-account key. Leave GCP_PROJECT unset and set GEMINI_API_KEY
+instead to use the AI Studio path (does NOT draw down the $300 credits).
 
 
 -------------------------------------------------------------------------------
@@ -36,11 +35,14 @@ Leave GCP_PROJECT unset and set GEMINI_API_KEY instead to use the AI Studio path
 cd C:\Users\Thoka\OneDrive\Drona\Meta-Agent
 $env:MODEL_NAME="gemini-3.1-flash-lite"; $env:REASONING_EFFORT="low"; $env:HF_HUB_OFFLINE="1"
 $env:GCP_PROJECT="YOUR_PROJECT_ID"; $env:GCP_LOCATION="global"   # <- switches to Vertex/ADC
+$env:GOOGLE_APPLICATION_CREDENTIALS="C:\Users\Thoka\gcp-vertex-key.json"   # the STEP 0 key
 
 Notes:
- * GCP_PROJECT is the switch: set it -> Vertex/ADC ($300 credits); unset it ->
+ * GCP_PROJECT is the switch: set it -> Vertex ($300 credits); unset it ->
    AI Studio GEMINI_API_KEY. GCP_LOCATION defaults to "global" (a region like
    "us-central1" also works if flash-lite is served there).
+ * GOOGLE_APPLICATION_CREDENTIALS points at the STEP 0 service-account JSON key.
+   Keep that file OUTSIDE the repo so it never gets committed.
  * If MODEL_NAME="gemini-3.1-flash-lite" is rejected by Vertex, try the publisher
    form MODEL_NAME="google/gemini-3.1-flash-lite" (compat layer accepts both).
  * NO $env:OPENAI_SERVICE_TIER - flex is an OpenAI-only thing; ignored for gemini.
