@@ -33,6 +33,26 @@ ARM_ORDER = ["solo", "handoff", "hierarchical", "redundant", "adversarial", "adj
 ARM_COLOR = {"solo": OI["blue"], "handoff": OI["orange"], "hierarchical": OI["vermillion"],
              "redundant": OI["green"], "adversarial": OI["purple"], "adjust": OI["sky"],
              "generate": OI["black"]}
+# ---- display names -----------------------------------------------------------
+# Log/data keys are internal; these are the strings the paper prints. The router summaries are
+# keyed "grid" on disk but the paper's routing table calls that arm "dynamic", and the tick
+# labels used to abbreviate oracle/random to "orac"/"rand" while the same figure's legend spelled
+# them out. Everything user-facing goes through disp()/disps() so the suite stays consistent.
+DISPLAY = {"grid": "dynamic", "adjust": "reconfiguration", "generate": "generating",
+           "oracle": "oracle", "random": "random"}
+# The theoretical routing limit. The figures used to call this the "envelope ceiling", a term
+# that appears nowhere in the paper.
+LIMIT_LABEL = "routing limit"
+
+
+def disp(name):
+    return DISPLAY.get(name, name)
+
+
+def disps(names):
+    return [disp(n) for n in names]
+
+
 MODELS = ["o4-mini", "Flash-Lite", "v4-pro"]
 MCOLOR = {"o4-mini": OI["blue"], "Flash-Lite": OI["orange"], "v4-pro": OI["green"]}
 INK = "#14202a"
@@ -67,6 +87,9 @@ def apply_style():
         "xtick.direction": "out", "ytick.direction": "out",
         "legend.fontsize": 9, "legend.frameon": False,
         "axes.titlepad": 10, "axes.grid": False,
+        # figure-level titles must outrank the per-panel titles above which they sit;
+        # matplotlib's defaults leave suptitle at normal weight under a semibold set_title.
+        "figure.titlesize": 13, "figure.titleweight": "semibold",
     })
 
 

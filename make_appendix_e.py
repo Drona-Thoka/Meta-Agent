@@ -122,7 +122,7 @@ def d_handoff():
     d = box(ax, 2.05, y, 1.7, h, "Doctor", "doctor")
     sp = box(ax, 4.15, y, 1.9, h, "Specialist", "specialist")
     conf = box(ax, 6.45, y, 1.7, h, "Confidence\ncheck", "coordinator")
-    j = box(ax, 8.55, y, 1.35, h, "Final\nDx", "coordinator")
+    j = box(ax, 8.55, y, 1.35, h, "Final\ndiagnosis", "coordinator")
     arrow(ax, p, d, "interview")
     self_loop(ax, d, "x20 turns")
     arrow(ax, d, sp, "consult")
@@ -147,7 +147,7 @@ def d_hierarchical():
     w1 = box(ax, 2.0, 1.25, 1.7, 0.8, "Worker 1", "worker", sub="x20 patient turns")
     p2 = box(ax, 0.2, 0.25, 1.4, 0.8, "Patient", "patient")
     w2 = box(ax, 2.0, 0.25, 1.7, 0.8, "Worker 2", "worker", sub="x20 patient turns")
-    j = box(ax, 7.7, 1.25, 2.1, 0.8, "Final Dx\n(integrated)", "coordinator")
+    j = box(ax, 7.7, 1.25, 2.1, 0.8, "Final diagnosis\n(integrated)", "coordinator")
     arrow(ax, w1, p1, rad=0.18); arrow(ax, p1, w1, rad=0.18)
     arrow(ax, w2, p2, rad=-0.18); arrow(ax, p2, w2, rad=-0.18)
     fa1 = FancyArrowPatch((coord[0] + 0.25, coord[1]), (w1[0] + w1[2] - 0.25, w1[1] + w1[3]),
@@ -172,7 +172,7 @@ def d_redundant():
     p2 = box(ax, 0.2, 0.7, 1.4, 0.8, "Patient", "patient")
     d2 = box(ax, 2.0, 0.7, 1.7, 0.8, "Doctor B", "doctor", sub="x20 turns")
     vote = box(ax, 5.5, 1.4, 1.8, 0.8, "Vote /\nTiebreak", "coordinator")
-    j = box(ax, 8.0, 1.4, 1.7, 0.8, "Final Dx", "coordinator")
+    j = box(ax, 8.0, 1.4, 1.7, 0.8, "Final diagnosis", "coordinator")
     arrow(ax, p1, d1, "", rad=0.3); arrow(ax, d1, p1, "", rad=0.3)
     arrow(ax, p2, d2, "", rad=-0.3); arrow(ax, d2, p2, "", rad=-0.3)
     arrow(ax, d1, vote, "", rad=-0.2)
@@ -188,7 +188,7 @@ def d_adversarial():
     p = box(ax, 0.2, 1.8, 1.4, 0.8, "Patient", "patient")
     d = box(ax, 2.0, 1.8, 1.7, 0.8, "Doctor", "doctor")
     c = box(ax, 4.3, 0.35, 1.9, 0.8, "Critic", "critic")
-    j = box(ax, 7.1, 1.8, 1.9, 0.8, "Final Dx", "coordinator")
+    j = box(ax, 7.1, 1.8, 1.9, 0.8, "Final diagnosis", "coordinator")
     arrow(ax, p, d, "", rad=0.3); arrow(ax, d, p, "interview", rad=0.3)
     self_loop(ax, d, "x10 turns")
     fa1 = FancyArrowPatch((d[0] + d[2] / 2, d[1]), (c[0] + c[2] / 2, c[1] + c[3]),
@@ -197,19 +197,19 @@ def d_adversarial():
                           connectionstyle="arc3,rad=-0.5", arrowstyle="-|>", mutation_scale=9, color=S.OI["purple"], lw=1.2)
     ax.add_patch(fa1); ax.add_patch(fa2)
     ax.text(3.15, 1.15, "critique (x3 rounds)", ha="center", fontsize=6.8, color=S.OI["purple"], style="italic")
-    arrow(ax, d, j, "revised dx")
+    arrow(ax, d, j, "revised diagnosis")
     save(fig, "AppE5_adversarial")
 
 
 def d_adjust():
     fig, ax = new_canvas(h=2.6)
-    title(ax, "adjust — LLM controller: select + tune a baseline per case",
+    title(ax, "reconfiguration — LLM controller: select + tune a baseline per case",
           "Reads the case, picks ONE of the 5 hand-written architectures, tunes its hyperparameters\n(turn caps, switch caps, confidence thresholds) within fixed ranges, then dispatches. Distinct\nfrom the prior paper's role-swap 'Dynamic' architecture.")
     y = 0.75
     case = box(ax, 0.2, y, 1.5, 1.0, "Case", "patient")
     ctrl = box(ax, 2.3, y, 2.4, 1.0, "LLM Controller\n(select + tune)", "controller", fontsize=7.6)
     arch = box(ax, 5.6, y, 2.5, 1.0, "Chosen baseline\n(w/ tuned params)", "coordinator", fontsize=7.6)
-    j = box(ax, 8.6, y, 1.2, 1.0, "Final\nDx", "coordinator")
+    j = box(ax, 8.6, y, 1.2, 1.0, "Final\ndiagnosis", "coordinator")
     arrow(ax, case, ctrl, "")
     arrow(ax, ctrl, arch, "arch + params")
     arrow(ax, arch, j, "")
@@ -218,29 +218,29 @@ def d_adjust():
 
 def d_generate():
     fig, ax = new_canvas(h=2.9)
-    title(ax, "generate — LLM architect designs a pipeline per case",
+    title(ax, "generating — LLM architect designs a pipeline per case",
           "An LLM Architect emits a node graph (patient/specialist/critic/judge); a deterministic Builder\nrepairs it against invariants and a cost ceiling; the graph is compiled and run.")
     y = 1.55
     case = box(ax, 0.1, y, 1.2, 0.8, "Case", "patient")
     arch = box(ax, 1.5, y, 1.65, 0.8, "LLM\nArchitect", "architect", fontsize=8.0)
     build = box(ax, 3.35, y, 1.85, 0.8, "Builder\n(validate+repair)", "controller", fontsize=7.2)
     graph = box(ax, 5.4, y, 1.85, 0.8, "Compiled\ngraph", "coordinator", fontsize=8.2)
-    j = box(ax, 7.45, y, 1.6, 0.8, "Final Dx", "coordinator")
+    j = box(ax, 7.45, y, 1.6, 0.8, "Final diagnosis", "coordinator")
     arrow(ax, case, arch)
     arrow(ax, arch, build, "proposed\npipeline")
     arrow(ax, build, graph, "repaired\npipeline")
     arrow(ax, graph, j)
     ax.text(0.1, y - 0.35, "node types: patient · specialist · critic · judge     |     "
-            "cost ceiling <= handoff's worst-case call count", fontsize=7.0, color=S.MUTED, style="italic", va="top")
+            "utterance budget <= handoff's worst case", fontsize=7.0, color=S.MUTED, style="italic", va="top")
     save(fig, "AppE7_generate")
 
 
 def d_selection():
     fig, ax = new_canvas(h=3.1)
-    title(ax, "selection family — grid / oracle / random routers",
-          "All 5 baseline arms are pre-run for a case; a router picks which arm's diagnosis to report.\nGrid = case features only (no answer). Oracle = sees ground truth. Random = uniform.")
-    arms = box(ax, 0.15, 1.2, 2.5, 0.8, "5 pre-run baselines\n(solo/handoff/hier/redun/adv)", "coordinator", fontsize=6.6)
-    grid = box(ax, 3.1, 2.15, 2.0, 0.65, "Grid router\n(blind)", "router", fontsize=7.0)
+    title(ax, "selection routers — dynamic / oracle / random",
+          "solo, handoff, hierarchical, redundant and adversarial are pre-run for a case;\na router picks whose diagnosis to report.\nDynamic = case features only (no answer). Oracle = sees ground truth. Random = uniform.")
+    arms = box(ax, 0.15, 1.2, 2.5, 0.8, "5 pre-run static" + chr(10) + "architectures", "coordinator", fontsize=8.0)
+    grid = box(ax, 3.1, 2.15, 2.0, 0.65, "Dynamic router\n(blind)", "router", fontsize=7.0)
     orac = box(ax, 3.1, 1.3, 2.0, 0.65, "Oracle router\n(sees answer)", "router", fontsize=7.0)
     rand = box(ax, 3.1, 0.45, 2.0, 0.65, "Random router", "router", fontsize=7.0)
     j = box(ax, 5.7, 1.3, 2.0, 0.8, "Reported\ndiagnosis", "coordinator", fontsize=8)

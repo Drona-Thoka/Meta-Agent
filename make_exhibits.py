@@ -46,7 +46,7 @@ def table_benchmark():
         s = i
         for a in S.ARM_ORDER:
             tt = D.topk_total(m, a); b = D.behavioral(m, a)
-            rows.append(a)
+            rows.append(S.disp(a))
             for k in ("t1", "t3", "t5", "t7"):
                 cd[k].append(tt[k])
             cd["tests"].append(b["tests"]); cd["sim"].append(b["best_sim"]); cd["id"].append(b["info_density"])
@@ -62,9 +62,9 @@ def table_benchmark():
         dict(name="Info dens", values=cd["id"], group="Info quality", kind="seq", fmt="{:.2f}", vmin=0.3, vmax=0.75),
     ]
     fig = S.heatmap_table(cols, rows, row_bands=bands,
-                          title="Benchmark — accuracy & behaviour by arm (both datasets)",
-                          note="Best-in-column (per model) boxed. Colour = value within column. is_correct = Top-7.")
-    save(fig, "T1_benchmark_table", "A/E", "Full benchmark heatmap-table (7 arms × 3 models).")
+                          title="Accuracy and behaviour by architecture, per model (both datasets)",
+                          note="Best-in-column (per model) boxed. Colour = value within column. Correctness measured at Top-7.")
+    save(fig, "T1_benchmark_table", "A/E", "Full benchmark heatmap-table (7 architectures × 3 models).")
 
 def table_routing():
     cells = [(m, ds) for m in MODELS for ds, _ in D.DSETS]
@@ -78,8 +78,10 @@ def table_routing():
         return lambda m, ds: (D.selection(m, kind).get(ds) or {}).get("acc")
     def ceil(m, ds):
         return (D.selection(m, "oracle").get(ds) or D.selection(m, "random").get(ds) or {}).get("ceil")
-    rowdefs = [("mean arm", meanarm), ("best arm", bestarm), ("grid (blind)", sel("grid")),
-               ("oracle (answer)", sel("oracle")), ("random", sel("random")), ("ceiling", ceil)]
+    rowdefs = [("mean architecture", meanarm), ("best architecture", bestarm),
+               ("dynamic (blind)", sel("grid")),
+               ("oracle (answer)", sel("oracle")), ("random", sel("random")),
+               ("routing limit", ceil)]
     rows = [r[0] for r in rowdefs]
     # one column per model×dataset cell
     cols = []
@@ -87,24 +89,30 @@ def table_routing():
         vals = [rowdefs[ri][1](m, ds) for ri in range(len(rowdefs))]
         cols.append(dict(name=ds.replace("_Ext", "-Ext"), values=vals,
                          group=m, kind="seq", fmt="{:.0f}", vmin=20, vmax=100))
-    fig = S.heatmap_table(cols, rows, title="Routing vs the envelope (Top-7)",
-                          note="Routers (grid/oracle/random) sit at the mean arm, below best arm, far below ceiling. "
-                               "oracle ≈ random.", cell_w=0.72, label_w=1.7)
+    fig = S.heatmap_table(cols, rows, title="Routers vs the theoretical routing limit (Top-7)",
+                          note="Top-7 %. Routers: dynamic (blind LLM), oracle (answer-informed), random.",
+                          cell_w=0.72, label_w=1.7)
     save(fig, "B1_routing_table", "B/D2", "Routing-gap heatmap-table: routers ≈ mean, ≪ ceiling.")
 
 def table_prior_vs_new():
     arms = ["adversarial", "adjust", "redundant", "hierarchical", "solo", "handoff", "generate"]
     prior = [D.PRIOR_TABLE6_TOP1.get(a) for a in arms]
+    # one shared colour scale across both super-columns. They previously used different
+    # vmin/vmax, so identical accuracies rendered as different shades in the one figure whose
+    # whole purpose is to compare the prior column against this study's columns.
+    SCALE = dict(vmin=0, vmax=70)
     cols = [dict(name="Table 6", values=prior, group="Prior study (1 model)", kind="seq",
-                 fmt="{:.1f}", vmin=20, vmax=70, best="max")]
+                 fmt="{:.1f}", best="max", **SCALE)]
     for m in MODELS:
         cols.append(dict(name=m, values=[D.topk_total(m, a)["t1"] for a in arms],
-                         group="This study (3 models, Top-1)", kind="seq", fmt="{:.1f}", vmin=0, vmax=70, best="max"))
-    rowlabels = [a + (" (Dynamic)" if a == "handoff" else "") for a in arms]
+                         group="This study (3 models, Top-1)", kind="seq", fmt="{:.1f}",
+                         best="max", **SCALE))
+    rowlabels = [S.disp(a) + (" (prior: Dynamic)" if a == "handoff" else "") for a in arms]
     fig = S.heatmap_table(cols, rowlabels,
-                          title="Claim E — the prior architecture ranking does not survive new models",
-                          note="Prior Table 6 (single model): Adversarial/Dynamic best, Hierarchical/Redundant trailing. "
-                               "New: ranking inverts; best-in-column boxed.", cell_w=0.9, label_w=2.2)
+                          title="Prior single-model architecture ranking vs. this study's three models",
+                          note="Top-1 %, one shared colour scale. Prior Table 6 (single model): Adversarial/Dynamic "
+                               "best, Hierarchical/Redundant trailing. Best-in-column boxed.",
+                          cell_w=0.9, label_w=2.4)
     save(fig, "E1_prior_vs_new_table", "E", "Prior Table 6 vs new 3-model ranking — the inversion.")
 
 # ============================================================ FIGURES
@@ -121,21 +129,21 @@ def A_coverage():
     ax.set_ylabel("cases covered (%)  [Top-7]")
     ax.set_xticks(range(1, 6))
     ax.set_ylim(60, 100); ax.set_xlim(0.8, 6.0)
-    ax.set_title("Greedy coverage by number of architectures combined")
-    save(fig, "A1_coverage_curve", "A", "Greedy coverage: complementarity saturates after 2 arms.")
+    ax.set_title("Greedy coverage by number of\narchitectures combined (MedQA)", fontsize=11)
+    save(fig, "A1_coverage_curve", "A", "Greedy coverage: complementarity saturates after 2 architectures.")
 
 def A_gap_bars():
     fig, ax = plt.subplots(figsize=(S.WIDE, 3.0))
     x = np.arange(len(MODELS)); w = 0.35
     best = [max((D.topk_row(m, a, "MedQA") or {"t7": 0})["t7"] for a in BASE) for m in MODELS]
     ceil = [(D.selection(m, "oracle").get("MedQA") or {}).get("ceil") for m in MODELS]
-    ax.bar(x - w / 2, best, w, label="best single arm", color=S.TEAL)
-    ax.bar(x + w / 2, ceil, w, label="envelope ceiling", color=S.OI["orange"])
+    ax.bar(x - w / 2, best, w, label="best single architecture", color=S.TEAL)
+    ax.bar(x + w / 2, ceil, w, label="theoretical routing limit", color=S.OI["orange"])
     for xi, b, c in zip(x, best, ceil):
         ax.annotate(f"+{c-b:.0f}", (xi, c), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=8)
     ax.set_xticks(x); ax.set_xticklabels(MODELS); ax.set_ylabel("Top-7 %")
-    ax.legend(); ax.set_title("Best single arm vs. envelope ceiling")
-    save(fig, "A2_gap_bars", "A", "Best-arm vs ceiling gap (MedQA).")
+    ax.legend(); ax.set_title("Best single architecture vs. the routing limit (MedQA)", fontsize=11)
+    save(fig, "A2_gap_bars", "A", "Best architecture vs routing-limit gap (MedQA).")
 
 def D_variance():
     fig, ax = plt.subplots(figsize=(S.WIDE, 3.2))
@@ -155,7 +163,7 @@ def D_variance():
     ax.set_xticks(x); ax.set_xticklabels(labels, fontsize=7.5); ax.set_ylabel("% of correctness variance")
     ax.legend(ncol=3, loc="lower center", bbox_to_anchor=(0.5, 1.01))
     ax.set_ylim(0, 100)
-    ax.set_title("Variance in correctness explained by case vs. architecture", pad=22)
+    ax.set_title("Share of correctness variance explained by case vs. architecture", pad=22)
     save(fig, "D1_variance_partition", "D1", "Variance partition: architecture explains 1–3% on reasoning models.")
 
 def D_permutation():
@@ -165,12 +173,12 @@ def D_permutation():
     for m in MODELS:
         pi = D.permutation_independence(m, "MedQA", reps=800)
         obs.append(100 * pi["obs_all"]); nul.append(100 * pi["null_all"])
-    ax.bar(x - w / 2, obs, w, label="observed (won by ALL 5)", color=S.TEAL)
-    ax.bar(x + w / 2, nul, w, label="if arms failed independently", color=S.GRAY)
+    ax.bar(x - w / 2, obs, w, label="observed (won by all five)", color=S.TEAL)
+    ax.bar(x + w / 2, nul, w, label="if architectures failed independently", color=S.GRAY)
     for xi in x:
         ax.annotate("p=0.002", (xi, max(obs[xi], nul[xi]) + 1.5), ha="center", fontsize=7.5, color=S.MUTED)
-    ax.set_xticks(x); ax.set_xticklabels(MODELS); ax.set_ylabel("% of cases won by all arms")
-    ax.legend(); ax.set_title("Observed vs. independence-null co-failure rate")
+    ax.set_xticks(x); ax.set_xticklabels(MODELS); ax.set_ylabel("% of cases won by all architectures")
+    ax.legend(); ax.set_title("Observed vs. independence-null won-by-all rate (MedQA)")
     save(fig, "D2_permutation_null", "D1/I", "Observed vs independence-null won-by-all (p=0.002).")
 
 def E_bump():
@@ -180,16 +188,16 @@ def E_bump():
     for a in BASE:
         r = rm["ranks"][a]
         ax.plot(range(n), r, "-o", color=ARMC[a], ms=6, lw=2)
-        ax.annotate(a, (0, r[0]), xytext=(-6, 0), textcoords="offset points", ha="right", va="center",
+        ax.annotate(S.disp(a), (0, r[0]), xytext=(-6, 0), textcoords="offset points", ha="right", va="center",
                     fontsize=8, color=ARMC[a])
-        ax.annotate(a, (n - 1, r[-1]), xytext=(6, 0), textcoords="offset points", va="center",
+        ax.annotate(S.disp(a), (n - 1, r[-1]), xytext=(6, 0), textcoords="offset points", va="center",
                     fontsize=8, color=ARMC[a])
     ax.set_yticks(range(1, len(BASE) + 1)); ax.invert_yaxis()
     ax.set_ylabel("rank (1 = best)")
     ax.set_xticks(range(n)); ax.set_xticklabels(cells, fontsize=7)
     ax.set_xlim(-1.4, n + 0.4)
-    ax.set_title("Top-1 rank per architecture, across model × dataset cells")
-    save(fig, "E2_rank_bump", "E", "Rank bump chart: arm ranks cross across cells.")
+    ax.set_title("Top-1 rank per architecture, across model × dataset cells", fontsize=11)
+    save(fig, "E2_rank_bump", "E", "Rank bump chart: architecture ranks cross across cells.")
 
 def F_capability():
     # Order models by envelope ceiling (the amount of theoretical headroom) = capability tier here.
@@ -197,16 +205,25 @@ def F_capability():
     names = [d["model"] for d in cc]
     x = np.arange(len(cc))
     fig, axes = plt.subplots(1, 2, figsize=(S.WIDE, 3.1))
-    axes[0].bar(x, [d["ceiling"] for d in cc], color=S.TEAL)
-    axes[0].set_ylim(80, 100); axes[0].set_ylabel("envelope ceiling %")
-    axes[0].set_title("Envelope ceiling", fontsize=10)
+    ceilings = [d["ceiling"] for d in cc]
+    # bars are read by length, so the baseline stays at zero; the old 80-100 window turned an
+    # 8-point spread into a full-height ramp
+    axes[0].bar(x, ceilings, color=S.TEAL)
+    axes[0].set_ylim(0, 100); axes[0].set_ylabel("theoretical routing limit %")
+    for xi, v in zip(x, ceilings):
+        axes[0].annotate(f"{v:.1f}", (xi, v), xytext=(0, 3), textcoords="offset points",
+                         ha="center", fontsize=8)
+    axes[0].set_title("Theoretical routing limit (MedQA)", fontsize=10)
     omr = [d["oracle_minus_random"] for d in cc]
     axes[1].bar(x, omr, color=[S.TEAL if v <= 5 else S.GRAY for v in omr])
     axes[1].axhline(0, color="k", lw=0.8)
     axes[1].set_ylabel("oracle − random (pts)")
-    axes[1].set_title("Answer-informed routing gain", fontsize=10)
-    axes[1].annotate("collapsed arm\nexcluded", (0, omr[0]), xytext=(0, -28),
-                     textcoords="offset points", ha="center", fontsize=6.5, color=S.MUTED)
+    axes[1].set_title("Answer-informed routing gain (MedQA)", fontsize=10)
+    # the single positive bar is the one the claim excludes, so say plainly what the grey means
+    axes[1].annotate("grey: Flash-Lite MedQA, where two\narms collapse and any routing away\n"
+                     "from them scores as a gain",
+                     (0, omr[0]), xytext=(6, -6), textcoords="offset points",
+                     ha="left", va="top", fontsize=6.2, color=S.MUTED)
     for ax in axes:
         ax.set_xticks(x); ax.set_xticklabels(names, fontsize=8)
     fig.tight_layout()
@@ -237,15 +254,16 @@ def H_generate():
     d_solo = [D.topk_total(m, "generate")["t1"] - D.topk_total(m, "solo")["t1"] for m in MODELS]
     d_best = [D.topk_total(m, "generate")["t1"] - max(D.topk_total(m, a)["t1"] for a, _ in D.BASE_ARMS) for m in MODELS]
     axes[0].bar(x - w / 2, d_solo, w, label="vs solo", color=S.TEAL)
-    axes[0].bar(x + w / 2, d_best, w, label="vs best arm", color=S.OI["orange"])
+    axes[0].bar(x + w / 2, d_best, w, label="vs best architecture", color=S.CORAL)
     axes[0].axhline(0, color="k", lw=0.8); axes[0].set_xticks(x); axes[0].set_xticklabels(MODELS, fontsize=8)
-    axes[0].set_ylabel("generate Top-1 deficit (pts)"); axes[0].legend(fontsize=7.5)
-    axes[0].set_title("Accuracy deficit vs. solo and best arm", fontsize=10)
+    axes[0].set_ylabel("generating Top-1 deficit (pts)"); axes[0].legend(fontsize=7.5)
+    axes[0].set_title("Accuracy deficit vs. solo and best architecture", fontsize=10)
     ent = [D.shape_entropy(m) for m in MODELS]
     axes[1].scatter(ent, d_solo, s=70, color=[S.MCOLOR[m] for m in MODELS], edgecolor="k", lw=0.4)
     for m, e, d in zip(MODELS, ent, d_solo):
         axes[1].annotate(m, (e, d), xytext=(4, 4), textcoords="offset points", fontsize=7.5)
-    axes[1].set_xlabel("design entropy (bits)"); axes[1].set_ylabel("deficit vs solo (pts)")
+    axes[1].set_xlabel("design entropy (bits)")
+    axes[1].set_ylabel("generating Top-1 deficit vs solo (pts)", fontsize=9)
     axes[1].set_title("Deficit vs. pipeline design entropy", fontsize=10)
     fig.tight_layout()
     save(fig, "H1_generate_deficit", "H", "Generate loses to solo everywhere; design entropy uncorrelated with gain.")
@@ -264,9 +282,13 @@ def I_phi():
                 den = np.sqrt((n11 + n10) * (n01 + n00) * (n11 + n01) * (n10 + n00))
                 phi = (n11 * n00 - n10 * n01) / den if den else 0
                 M[i, j] = M[j, i] = phi
-        im = ax.imshow(M, cmap=S.DIV, vmin=-0.6, vmax=0.6)
-        ax.set_xticks(range(n)); ax.set_xticklabels(BASE, rotation=60, ha="right", fontsize=6.5)
-        ax.set_yticks(range(n)); ax.set_yticklabels(BASE if ax is axes[0] else [], fontsize=6.5)
+        # the diagonal is a trivial self-correlation of 1.0; left in, it rendered as the darkest
+        # cells in the whole figure while carrying no information
+        Mv = M.astype(float).copy(); np.fill_diagonal(Mv, np.nan)
+        cmap = S.DIV.copy(); cmap.set_bad("#f2f5f7")
+        im = ax.imshow(Mv, cmap=cmap, vmin=-0.6, vmax=0.6)
+        ax.set_xticks(range(n)); ax.set_xticklabels(S.disps(BASE), rotation=60, ha="right", fontsize=6.5)
+        ax.set_yticks(range(n)); ax.set_yticklabels(S.disps(BASE) if ax is axes[0] else [], fontsize=6.5)
         for i in range(n):
             for j in range(n):
                 if i != j:
@@ -278,7 +300,7 @@ def I_phi():
 
 def table_baseline_avg():
     """Sec 4.1: 5 static baselines, Kim-et-al.-style columns, averaged across 3 models x 2 datasets."""
-    rows = list(S.ARM_ORDER[:5])  # solo, handoff, hierarchical, redundant, adversarial
+    rows = S.disps(S.ARM_ORDER[:5])  # solo, handoff, hierarchical, redundant, adversarial
     cd = {k: [] for k in ["t1", "t3", "t5", "t7", "tests", "mean_sim", "best_sim", "id"]}
     for a in rows:
         tvals = [D.topk_total(m, a) for m in MODELS]
@@ -302,7 +324,7 @@ def table_baseline_avg():
     ]
     fig = S.heatmap_table(cols, rows,
                           title="Static baselines — accuracy & behaviour, averaged across 3 models × 2 datasets",
-                          note="Kim et al.-style columns (cf. their Table 6); 'Avg dx considered' is omitted -- our "
+                          note="Kim et al.-style columns (cf. their Table 6); 'Avg diagnoses considered' is omitted -- our "
                                "Doctor Agent always outputs exactly Top-K=7 diagnoses, so that count is not a free "
                                "variable in this study's design. Best-in-column boxed.", cell_w=0.72, label_w=1.7)
     save(fig, "J1_baseline_avg_table", "S4.1", "Static-baseline results averaged across all 3 models (Kim et al. Table-6 analog).")
@@ -310,18 +332,19 @@ def table_baseline_avg():
 def fig_reconfiguration():
     """Sec 4.2: does Reconfiguration (adjust: router + hyperparameter tuning) beat plain routing or the baselines?"""
     arms = list(S.ARM_ORDER[:5]) + ["grid", "adjust"]
-    disp = {"grid": "grid\n(routing)", "adjust": "adjust\n(routing+tuning)"}
+    disp = {"grid": "dynamic\n(routing)", "adjust": "reconfiguration\n(routing+tuning)"}
+    # Everything here is Top-7. The selection summaries only ever report the top-level
+    # is_correct, which equals Top_7 is_correct, so there is no Top-1 rate for the router.
+    # This chart previously read that Top-7 router number onto a "Top-1 accuracy %" axis
+    # beside Top-1 numbers for every other arm, which made the blind router look like the best
+    # architecture in the figure (56.7 vs solo's 44.8) purely from the metric mismatch.
     def val(a):
         if a == "grid":
-            accs = [(D.selection(m, "grid").get(ds) or {}).get("acc") for m in MODELS for ds, _ in D.DSETS]
-        else:
-            accs = None
-        if a in ("grid",):
-            accs = [v for v in accs if v is not None]
+            accs = [v for v in ((D.selection(m, "grid").get(ds) or {}).get("acc")
+                                for m in MODELS for ds, _ in D.DSETS) if v is not None]
             return float(np.mean(accs)) if accs else None
-        t = [D.topk_total(m, a) for m in MODELS]
-        t = [x for x in t if x]
-        return float(np.mean([x["t1"] for x in t])) if t else None
+        t = [x for x in (D.topk_total(m, a) for m in MODELS) if x]
+        return float(np.mean([x["t7"] for x in t])) if t else None
     vals = [val(a) for a in arms]
     # teal value-scale (dark = high accuracy), matching J1's row-shading logic. This sits right
     # next to the J1 table in Sec 4.1/4.2 and should read as the same visual system, not a switch
@@ -335,10 +358,10 @@ def fig_reconfiguration():
     for xi, v in zip(x, vals):
         if v is not None:
             ax.annotate(f"{v:.2f}", (xi, v), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=8)
-    ax.set_xticks(x); ax.set_xticklabels([disp.get(a, a) for a in arms], fontsize=8.2, linespacing=1.3)
+    ax.set_xticks(x); ax.set_xticklabels([disp.get(a, S.disp(a)) for a in arms], fontsize=8.2, linespacing=1.3)
     ax.set_ylim(0, max(v for v in vals if v is not None) * 1.18)
-    ax.set_ylabel("Top-1 accuracy %\n(mean across 3 models × 2 datasets)", fontsize=9)
-    ax.set_title("Top-1 accuracy by architecture", fontsize=10.5, pad=10)
+    ax.set_ylabel("Top-7 accuracy %\n(mean across 3 models × 2 datasets)", fontsize=9)
+    ax.set_title("Top-7 accuracy by architecture", fontsize=10.5, pad=10)
     fig.tight_layout()
     save(fig, "J2_reconfiguration", "S4.2", "Reconfiguration Architecture accuracy vs. Dynamic Selection and the 5 static baselines.")
 
