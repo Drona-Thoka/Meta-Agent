@@ -138,6 +138,11 @@ Measured tokens + dollars for the run:
     python analyze_tokens.py
   Sums every */<LOG_SUBDIR>/token_usage.jsonl. Override the price for your model:
     $env:PRICE_IN_PER_M="0.125"; $env:PRICE_OUT_PER_M="0.75"; python analyze_tokens.py
+  Cached prompt tokens are priced separately (default: a quarter of the input rate).
+  DeepSeek discounts a cache hit to a tenth of a miss, and its runs cache ~75% of all
+  prompt tokens, so set the cached rate explicitly or the total comes out near double:
+    $env:PRICE_IN_PER_M="0.28"; $env:PRICE_CACHED_IN_PER_M="0.028"
+    $env:PRICE_OUT_PER_M="1.10"; python analyze_tokens.py
 
 Figures and tables (no model calls) - see README.md.
 

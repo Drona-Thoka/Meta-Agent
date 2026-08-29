@@ -106,7 +106,10 @@ the inferential statistics); `_figstyle.py` holds the shared palette and table r
 ## Cost
 
 `analyze_tokens.py` reports measured tokens and dollars from the `token_usage.jsonl` each
-run writes. Set `PRICE_IN_PER_M` / `PRICE_OUT_PER_M` for the model you ran.
+run writes. Set `PRICE_IN_PER_M` / `PRICE_OUT_PER_M` for the model you ran, and
+`PRICE_CACHED_IN_PER_M` if its cache discount is not the default quarter of the input rate.
+Cached prompt tokens matter: the DeepSeek run cached 75% of its 1.38B prompt tokens, so
+pricing them at the full input rate overstates that run's cost by roughly 85%.
 
 ## License
 
