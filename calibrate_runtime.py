@@ -1,9 +1,9 @@
 """Runtime calibration: measures real per-scenario wall-clock for each baseline arm
 at PRODUCTION loop settings, then extrapolates to the full 648-scenario grid.
 
-It monkeypatches each module's `query_model` to count calls and sum latency, runs
+It monkeypatches each module's query_model to count calls and sum latency, runs
 CAL_SCENARIOS real scenarios per arm (default 1), and prints a measured
-hours-to-completion table -- replacing guesswork with numbers.
+hours-to-completion table.
 
 Run it exactly like a real run (same env), from the repo root:
 
@@ -124,7 +124,7 @@ def summarize():
         out(f"\nNOT measured: {', '.join(missing)} -- the projection above covers only")
         out("the arms that finished. hierarchical/handoff are the slow ones; extrapolate")
         out("from calls/scen (they make ~2-4x solo's calls at the same s/call).")
-    out("\nNote: dynamics (adjust, generator) run like a mid-weight baseline each;")
+    out("\nNote: reconfiguration and generate run like a mid-weight baseline each;")
     out("selection family (grid/oracle/random) is ~1 or 0 calls/scenario -> negligible.")
     out("Latency scales with history length, so the slow arms' s/call runs higher")
     out("than solo's -- expected, and already inside these numbers.")
@@ -168,7 +168,7 @@ try:
         out(f"[{label}] AVG {avg_calls:.0f} calls/scen, {avg_call:.2f}s/call, "
             f"{avg_scen:.1f}s/scen  ->  {hrs:.1f} hrs for {TARGET_PER_ARM} scenarios\n")
 except KeyboardInterrupt:
-    # Ctrl-C is a BaseException, not Exception -- without this the partial
+    # Ctrl-C is a BaseException, not an Exception; without this the partial
     # results were lost and the file kept only its header.
     out("\n[interrupted by Ctrl-C -- summarizing what completed]")
 finally:

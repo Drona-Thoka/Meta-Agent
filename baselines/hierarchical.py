@@ -1,30 +1,30 @@
 import openai, re, random, time, json, os, hashlib
 from datetime import datetime
 import argparse
-import glob
 from dotenv import load_dotenv
 import os
 import numpy as np
 from openai import OpenAI
 from sentence_transformers import SentenceTransformer
+import threading
+from concurrent.futures import ThreadPoolExecutor
+THREADS = int(os.environ.get("THREADS", "1"))
+_LOG_LOCK = threading.Lock()
+_BERT_LOCK = threading.RLock()
+_TOK_LOCK = threading.Lock()
 
 
 load_dotenv()
 
-# --- Constants ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_LOG_DIR = os.path.join(SCRIPT_DIR, os.environ.get("LOG_SUBDIR", "logs"))
 MODEL_NAME = os.environ.get("MODEL_NAME")
 
-# --- Simulation Configuration Constants + Metrics---
 AGENT_DATASET = "MedQA"
 NUM_SCENARIOS = 324   # Minimum 50 scenarios per dataset combo
 
-# --- scenario sharding -------------------------------------------------------
-# --start/--end split ONE architecture across parallel processes. Each process
-# takes a disjoint slice of scenario indices, so they never collide; the normal
-# resume logic (skip already-logged IDs) is unaffected. Indices are 0-based and
-# --end is exclusive, matching Python slicing.
+# --start/--end give each parallel process a disjoint slice of scenario indices,
+# 0-based and end-exclusive. Resume (skipping already-logged ids) still applies.
 SHARD_START = 0
 SHARD_END = None
 
@@ -32,50 +32,40 @@ def _shard_range(n):
     start = max(0, SHARD_START)
     end = n if SHARD_END is None else min(n, SHARD_END)
     return range(start, end)
-# -----------------------------------------------------------------------------
 
 TOTAL_INFERENCES = 20
 CONSULTATION_TURNS = 20
 
-# Two identical worker doctors interview the patient independently. They diverge
-# only through sampling on genuinely complex cases (same prompt, same temperature).
+# Two identical worker doctors interview the patient independently, diverging only
+# through sampling.
 NUM_WORKERS = 2
 
 
 K_Values = [1,3,5,7] # Can be any natural number
 TOP_K = max(K_Values)
 
-# --- Prompts ---
 PROMPTS = {
-    # Worker doctor: same baseline as the other architectures (interview + one
-    # specialist consult). The final ranked list is produced by the Coordinator,
-    # not the worker, but the format reminder is kept for consistent behaviour.
+    # Same baseline as the other architectures: interview plus one specialist consult. The
+    # Coordinator produces the final ranked list, but the format reminder is kept here so the
+    # workers behave consistently.
     "BASE_LINE_PROMPT": "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You can request test results using the format \"REQUEST TEST: [test]\". For example, \"REQUEST TEST: Chest_X-Ray\". You will be given a chance to consult with a specialist doctor during the session. A senior coordinating physician may also give you guidance partway through; weigh it with your own judgement. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}"
 }
 
 debugg_log = {}
 
 
-# --- Utility Functions ---
 def debug_log(log):
     with open(os.path.join(BASE_LOG_DIR, "hierarchical_debug.json"), "w") as f:
         json.dump(log, f, indent=2)
 
-# --- Model/provider compat layer ---
-# MODEL_NAME picks the provider: OpenAI models (o*/gpt-*) use OPENAI_API_KEY on the default
-# endpoint, gemini-* uses GEMINI_API_KEY on Google's OpenAI-compatible endpoint, anything
-# else uses the QWEN_* envs (Groq or other OpenAI-compatible hosts).
-# Reasoning models (o1/o3/o4/gpt-5*) reject `temperature` and `max_tokens`: they get
-# `max_completion_tokens` (4x the visible cap, since hidden reasoning shares the budget),
-# reasoning_effort (REASONING_EFFORT env, default low), and optional service_tier
-# (OPENAI_SERVICE_TIER env, e.g. flex for the 50% discount). Verified against o3 2026-07-22.
+# MODEL_NAME picks the provider: o*/gpt-* -> OpenAI, gemini-* -> Google, deepseek* ->
+# DeepSeek, anything else -> the QWEN_* envs. Reasoning models reject temperature and
+# max_tokens and take max_completion_tokens/reasoning_effort instead.
 GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
-# Vertex AI (ADC) path: set GCP_PROJECT (+ optional GCP_LOCATION, default "global") to route
-# gemini-* through Vertex's OpenAI-compatible endpoint so calls bill Google Cloud credits.
-# Auth is Application Default Credentials -- run `gcloud auth application-default login` once;
-# the ~1h access token is refreshed before each call. Leave GCP_PROJECT unset to keep the AI
-# Studio GEMINI_API_KEY path. Requires `pip install google-auth`.
+# Set GCP_PROJECT (+ GCP_LOCATION, default "global") to bill gemini-* calls to Google Cloud
+# instead of the AI Studio key. Auth is ADC: run `gcloud auth application-default login`
+# once; the ~1h token is refreshed before each call.
 _gcp_creds = None
 
 def _use_vertex():
@@ -105,6 +95,8 @@ def _provider(model):
         return "openai"
     if m.startswith(("gemini", "google/gemini")):
         return "gemini"
+    if m.startswith("deepseek"):
+        return "deepseek"
     return "custom"
 
 def _is_reasoning(model):
@@ -118,7 +110,7 @@ def _get_client():
     if _client is None:
         prov = _provider(MODEL_NAME)
         if prov == "openai":
-            # Long timeout + retries: flex-tier calls can be slow and briefly resource-unavailable.
+            # Flex-tier calls can be slow and briefly resource-unavailable.
             _client = openai.OpenAI(api_key=os.environ.get("OPENAI_API_KEY"), timeout=900.0, max_retries=5)
         elif prov == "gemini":
             if _use_vertex():
@@ -127,6 +119,10 @@ def _get_client():
             else:
                 _client = openai.OpenAI(api_key=os.environ.get("GEMINI_API_KEY"), base_url=GEMINI_OPENAI_BASE,
                                         timeout=300.0, max_retries=5)
+        elif prov == "deepseek":
+            # V4/R1 return chain-of-thought in reasoning_content; the answer is in .content.
+            _client = openai.OpenAI(api_key=os.environ.get("DEEPSEAK_API_KEY"),
+                                    base_url="https://api.deepseek.com", timeout=600.0, max_retries=5)
         else:
             _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
                                     base_url=os.environ.get("QWEN_BASE_URL"))
@@ -139,9 +135,15 @@ def _log_token_usage(response):
         rec = {"ts": datetime.now().isoformat(), "model": MODEL_NAME,
                "prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens,
                "total_tokens": u.total_tokens}
+        cached = getattr(getattr(u, "prompt_tokens_details", None), "cached_tokens", None)
+        if cached is None:
+            cached = getattr(u, "prompt_cache_hit_tokens", None)
+        if cached is not None:
+            rec["cached_tokens"] = cached
         os.makedirs(BASE_LOG_DIR, exist_ok=True)
-        with open(os.path.join(BASE_LOG_DIR, "token_usage.jsonl"), "a") as f:
-            f.write(json.dumps(rec) + "\n")
+        with _TOK_LOCK:
+            with open(os.path.join(BASE_LOG_DIR, "token_usage.jsonl"), "a") as f:
+                f.write(json.dumps(rec) + "\n")
     except Exception:
         pass  # never let accounting break a run
 
@@ -156,23 +158,35 @@ def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
 
     kwargs = {"model": MODEL_NAME, "messages": messages}
     if _is_reasoning(MODEL_NAME):
-        # Generous reasoning budget: hidden reasoning shares the completion cap, so a 4x cap
-        # starved big-history calls into empty replies on o4-mini. Billed only for tokens
-        # actually generated, so a high ceiling is ~free but prevents empty responses.
+        # Hidden reasoning shares the completion cap: at 4x, big-history calls came back
+        # empty on o4-mini. Only generated tokens are billed, so the high ceiling is cheap.
         kwargs["max_completion_tokens"] = max(1500, max_tokens * 8)
         kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
         if os.environ.get("OPENAI_SERVICE_TIER"):
             kwargs["service_tier"] = os.environ["OPENAI_SERVICE_TIER"]
     else:
-        kwargs["max_tokens"] = max_tokens
+        # DeepSeek counts reasoning + answer against max_tokens, so a low cap truncates the
+        # answer once the chain-of-thought runs long.
+        kwargs["max_tokens"] = max(8000, max_tokens) if _provider(MODEL_NAME) == "deepseek" else max_tokens
         kwargs["temperature"] = temperature
         if _provider(MODEL_NAME) == "gemini":
-            # Cap Gemini thinking spend; env-overridable (e.g. REASONING_EFFORT=none).
+            # Caps Gemini thinking spend; REASONING_EFFORT=none disables it.
             kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
 
     if _provider(MODEL_NAME) == "gemini" and _use_vertex():
         client.api_key = _vertex_token()  # refresh ~1h-expiry ADC token before each call
-    response = client.chat.completions.create(**kwargs)
+    import time as _time
+    for _rl_attempt in range(12):
+        try:
+            if _provider(MODEL_NAME) == "gemini" and _use_vertex():
+                client.api_key = _vertex_token()  # refresh ADC token before each (re)try
+            response = client.chat.completions.create(**kwargs)
+            break
+        except openai.RateLimitError:
+            if _rl_attempt == 11:
+                raise  # exhausted backoff; let the scenario error/skip
+            _time.sleep(min(8 * (2 ** _rl_attempt), 120))  # 8s..120s backoff on 429
+
     _log_token_usage(response)
     answer = (response.choices[0].message.content or "").strip()
     return re.sub(r"\s+", " ", answer)
@@ -199,36 +213,35 @@ def grade_diagnoses(diagnoses, correct_diagnosis):
     return None, None
 
 def get_log_file(dataset, config_name = ""):
-    """Create a log file name based on dataset"""
     os.makedirs(BASE_LOG_DIR, exist_ok=True)
     return os.path.join(BASE_LOG_DIR, f"{dataset}_hierarchical_log.json")
 
 def log_scenario_data(data, log_file):
     """Log data to a specific log file (retries on transient file locks; atomic write)."""
     import time as _time
-    # Ensure datetime is serializable
     if isinstance(data.get("timestamp"), datetime):
         data["timestamp"] = data["timestamp"].isoformat()
 
-    last_err = None
-    for _attempt in range(12):
-        try:
-            existing_data = []
-            if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
-                with open(log_file, 'r') as f:
-                    existing_data = json.load(f)
-                if not isinstance(existing_data, list):
-                    existing_data = []
-            existing_data.append(data)
-            tmp = f"{log_file}.{os.getpid()}.tmp"
-            with open(tmp, 'w') as f:
-                json.dump(existing_data, f, indent=2)
-            os.replace(tmp, log_file)
-            return
-        except PermissionError as e:
-            last_err = e
-            _time.sleep(1.0 + _attempt)
-    raise last_err
+    with _LOG_LOCK:
+        last_err = None
+        for _attempt in range(12):
+            try:
+                existing_data = []
+                if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
+                    with open(log_file, 'r') as f:
+                        existing_data = json.load(f)
+                    if not isinstance(existing_data, list):
+                        existing_data = []
+                existing_data.append(data)
+                tmp = f"{log_file}.{os.getpid()}.tmp"
+                with open(tmp, 'w') as f:
+                    json.dump(existing_data, f, indent=2)
+                os.replace(tmp, log_file)
+                return
+            except PermissionError as e:
+                last_err = e
+                _time.sleep(1.0 + _attempt)
+        raise last_err
 
 def analyze_consultation(consultation_history):
     """
@@ -261,7 +274,6 @@ Respond ONLY with the JSON object.
     analysis_json_str = query_model(prompt, system_prompt, max_tokens=300)
 
     try:
-        # Clean potential markdown code block fences
         if analysis_json_str.startswith("```json"):
             analysis_json_str = analysis_json_str[7:]
         if analysis_json_str.endswith("```"):
@@ -272,17 +284,13 @@ Respond ONLY with the JSON object.
         if all(key in analysis_results for key in required_keys):
             return analysis_results
         else:
-            #print(f"Warning: LLM analysis response missing required keys. Response: {analysis_json_str}")
             return {}
     except json.JSONDecodeError:
-        #print(f"Warning: Failed to parse LLM analysis response as JSON. Response: {analysis_json_str}")
         return {}
     except Exception as e:
-        #print(f"Warning: An error occurred during consultation analysis: {e}")
         return {}
 
 def get_completed_scenarios(log_file):
-    """Get list of scenario IDs that have already been completed"""
     if not os.path.exists(log_file) or os.path.getsize(log_file) == 0:
         return []
 
@@ -291,14 +299,23 @@ def get_completed_scenarios(log_file):
             data = json.load(f)
             return [entry.get("scenario_id") for entry in data if entry.get("scenario_id") is not None]
         except json.JSONDecodeError:
-            #print(f"Warning: Could not parse log file {log_file}. Starting from scratch.")
             return []
 
-INFO_DENSITY_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
+INFO_DENSITY_MODEL = None  # lazy-loaded on first embed
+
+def _get_bert():
+    global INFO_DENSITY_MODEL
+    if INFO_DENSITY_MODEL is None:
+        with _BERT_LOCK:
+            if INFO_DENSITY_MODEL is None:
+                INFO_DENSITY_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
+    return INFO_DENSITY_MODEL
 
 def get_embedding(text, model = "text-embedding-3-large"):
     text = text.replace("\n", " ")
-    embedding = INFO_DENSITY_MODEL.encode([text], convert_to_numpy=True)[0]
+    m = _get_bert()
+    with _BERT_LOCK:
+        embedding = m.encode([text], convert_to_numpy=True)[0]
     return np.array(embedding)
 
 def cosine_similarity(v1, v2) -> float:
@@ -311,10 +328,10 @@ def calculate_info_density_score(dialogue_history):
       if entry["speaker"].startswith("Doctor") and entry.get("phase") == "patient"
     ]
 
-    #doctor_utterances = [entry["text"] for entry in dialogue_history if entry["speaker"] == "Doctor" and entry.get("phase") == "patient"]
     if len(doctor_utterances) > 1:
         try:
-            embeddings = INFO_DENSITY_MODEL.encode(doctor_utterances)
+            with _BERT_LOCK:
+                embeddings = _get_bert().encode(doctor_utterances)
             norms = np.linalg.norm(embeddings, axis=1)
 
             sims = np.triu(np.inner(embeddings, embeddings) /
@@ -329,13 +346,11 @@ def calculate_info_density_score(dialogue_history):
             score = 1 - avg_sim
             return score if np.isfinite(score) else 1.0
         except Exception as e:
-            #print(f"[INFO_DENSITY_ERROR]: {e}")
             return 1.0
     return 1.0
 
-# --- NEJM test-list disk cache ---
-# Test-name extraction is an LLM call over static scenario text; cache it on disk (shared
-# across all architectures and reruns) so the same extraction is never paid twice.
+# Test-name extraction is an LLM call over static scenario text. The cache is shared across
+# architectures and reruns so no extraction is paid for twice.
 NEJM_TESTS_CACHE = os.path.join(os.path.dirname(SCRIPT_DIR), "cache", "nejm_tests.json")
 
 def _nejm_tests_cache_load():
@@ -354,14 +369,12 @@ def _nejm_tests_cache_store(key, tests):
     with open(NEJM_TESTS_CACHE, "w") as f:
         json.dump(cache, f, indent=2)
 
-# --- Base Scenario Class ---
 class BaseScenario:
     def __init__(self, scenario_dict):
         self.scenario_dict = scenario_dict
         self._init_data()
 
     def _init_data(self):
-        # To be implemented by subclasses
         pass
 
     def patient_information(self):
@@ -376,7 +389,6 @@ class BaseScenario:
     def diagnosis_information(self):
         return str(self.diagnosis)
 
-# --- Concrete Scenario Classes ---
 class ScenarioMedQA(BaseScenario):
     def _init_data(self):
         self.tests = self.scenario_dict["OSCE_Examination"]["Test_Results"]
@@ -399,7 +411,6 @@ class ScenarioNEJM(BaseScenario):
         self.exam_info = self.physical_exams
 
     def get_available_tests(self):
-        # Use LLM to extract test names (disk-cached: the source text is static)
         key = hashlib.md5(str(self.physical_exams).encode()).hexdigest()
         cached = _nejm_tests_cache_load().get(key)
         if cached is not None:
@@ -411,7 +422,6 @@ class ScenarioNEJM(BaseScenario):
         _nejm_tests_cache_store(key, tests)
         return tests
 
-# --- Scenario Loader ---
 class ScenarioLoader:
     def __init__(self, dataset):
         self.dataset = dataset
@@ -430,7 +440,7 @@ class ScenarioLoader:
     def _load_scenarios(self):
         scenario_class, filename = self.scenario_map[self.dataset]
         if not os.path.exists(filename):
-            # Dataset files live at the repo root; fall back there when run from elsewhere
+            # Dataset files live at the repo root; fall back there when run from elsewhere.
             filename = os.path.join(os.path.dirname(SCRIPT_DIR), filename)
 
         with open(filename, "r") as f:
@@ -446,10 +456,8 @@ class ScenarioLoader:
         if 0 <= id < self.num_scenarios:
             return self.scenarios[id]
         else:
-            #print(f"Warning: Scenario ID {id} out of range (0-{self.num_scenarios-1}). Returning None.")
             return None
 
-# --- Agent Classes ---
 class Agent:
     def __init__(self, scenario=None):
         self.scenario = scenario
@@ -461,14 +469,12 @@ class Agent:
         self._init_data()
 
     def _init_data(self):
-        # To be implemented by subclasses
         pass
 
     def add_hist(self, hist_str):
         self.agent_hist += hist_str + "\n\n"
 
     def system_prompt(self):
-        # To be implemented by subclasses
         return ""
 
 class PatientAgent(Agent):
@@ -488,9 +494,9 @@ class PatientAgent(Agent):
 class DoctorAgent(Agent):
     """A worker doctor: interviews the patient and runs one specialist consult.
 
-    Unlike the handoff architecture, a worker never hands off or produces the
-    final ranked list itself -- the Coordinator integrates the workers and emits
-    the final diagnosis. The worker instead qualifies its diagnostic reasoning."""
+    Unlike the handoff architecture, a worker never hands off or produces the final
+    ranked list. The Coordinator integrates the workers and emits the final diagnosis;
+    the worker qualifies its diagnostic reasoning instead."""
 
     def __init__(self, scenario=None, max_infs=20, current_speciality="General Medicine"):
         self.MAX_INFS = max_infs
@@ -539,8 +545,7 @@ class DoctorAgent(Agent):
             if self.infs >= self.MAX_INFS:
                  return "Okay, I have gathered enough information from the patient. I need to analyze this and potentially consult a specialist.", "consultation_needed"
 
-            # Cache-friendly structure: static preamble, append-only history, then a short
-            # dynamic tail (turn counters). The system prompt is static across turns.
+            # Static preamble, append-only history, short dynamic tail: prefix-cache friendly.
             prompt = f"\nHere is a history of your dialogue with the patient:\n{self.agent_hist}\nThe patient's latest response is the last entry in the history above.\nNow please continue your dialogue with the patient. Use your expertise as a {self.current_speciality} to narrow down the diagnosis. Reminder to consider the history above carefully. Remember you can REQUEST TEST: [test]. You have asked {self.infs} questions so far and have {self.MAX_INFS - self.infs} questions remaining for the patient.\nDoctor: "
             system_prompt = f"You are a doctor of speciality {self.current_speciality} named Dr. Agent interacting with a patient. Please use your unique skills as a {self.current_speciality} to help your goal of gathering information. {self.presentation}"
             answer = query_model(prompt, system_prompt)
@@ -575,8 +580,8 @@ class DoctorAgent(Agent):
     def qualify_reasoning(self):
         """Qualitative summary of the worker's diagnostic thinking for the Coordinator.
 
-        The worker is explicitly NOT asked to commit to a ranked list -- it may
-        name candidates, but the ranking is the Coordinator's job."""
+        The worker is not asked to commit to a ranked list. It may name candidates,
+        but the ranking is the Coordinator's job."""
         prompt = f"\nHere is the complete history of your dialogue with the patient and the specialist ({self.specialist_type}):\n{self.agent_hist}\nYou are NOT making a final ranked diagnosis. In 3-5 sentences, qualify your diagnostic reasoning for a senior coordinating physician: explain which conditions you find most plausible and why, note the key supporting and contradicting evidence, and flag remaining uncertainty. You may name candidate diagnoses but you are not required to commit to a ranked list. Do not use the 'DIAGNOSIS READY' format."
         system_prompt = f"You are Dr. Agent of speciality: {self.current_speciality}, summarizing your diagnostic reasoning for a senior coordinator who will integrate it with another doctor's independent work-up. Be concise and clinical."
         return query_model(prompt, system_prompt, max_tokens=300)
@@ -596,7 +601,6 @@ class MeasurementAgent(Agent):
         answer = query_model(prompt, self.system_prompt())
         return answer
 
-# --- Specialist Agent Class ---
 class SpecialistAgent(Agent):
     def __init__(self, scenario=None, specialty="General Medicine"):
         self.specialty = specialty
@@ -620,7 +624,6 @@ class SpecialistAgent(Agent):
         return answer
 
 
-# --- Coordinator Agent Class ---
 class CoordinatorAgent(Agent):
     """The senior physician at the top of the hierarchy.
 
@@ -632,8 +635,8 @@ class CoordinatorAgent(Agent):
         self.presentation = self.scenario.examiner_information()
 
     def midpoint_advice(self, worker_reasonings):
-        """Aggregate both workers' prompted interim reasonings into ONE shared
-        piece of senior guidance, given back to both."""
+        """Aggregate both workers' interim reasonings into one piece of senior
+        guidance, given back to both."""
         joined = "\n\n".join(
             f"--- Worker Doctor {i + 1} current reasoning ---\n{r}" for i, r in enumerate(worker_reasonings)
         )
@@ -680,7 +683,7 @@ class CoordinatorAgent(Agent):
         return f"DIAGNOSIS READY: {diagnosis_text}"
 
 
-# --- One worker's patient-interview turns over the half-open range [start, end) ---
+# One worker's interview turns over the half-open range [start, end).
 def worker_patient_phase(worker, start, end):
     """Drives a single worker doctor through patient-interview turns start..end-1,
     mutating the worker dict in place (history, next_input, turns_done)."""
@@ -766,7 +769,7 @@ def run_hierarchical_scenario(scenario, dataset, total_inferences, max_consultat
 
     coordinator = CoordinatorAgent(scenario=scenario)
 
-    # --- Init the worker doctors (identical prompt + temperature; own patient/meas) ---
+    # Workers get identical prompt and temperature, but their own patient/measurement.
     workers = []
     for i in range(NUM_WORKERS):
         workers.append({
@@ -843,9 +846,8 @@ def run_hierarchical_scenario(scenario, dataset, total_inferences, max_consultat
         run_log["top_K diagnoses"] = diagnoses
 
     # --- Aggregate per-worker records and system totals ---
-    # The combined dialogue_history (each entry tagged with its worker) is the single
-    # source of truth for transcripts; per-worker records intentionally omit it to
-    # avoid serializing every utterance twice.
+    # The combined dialogue_history (entries tagged by worker) is the only copy of the
+    # transcripts; per-worker records omit it rather than serialize every utterance twice.
     for w in workers:
         run_log["dialogue_history"].extend({**entry, "worker": w["id"]} for entry in w["dialogue_history"])
         run_log["requested_tests"].extend(w["requested_tests"])
@@ -913,8 +915,8 @@ def run_hierarchical_scenario(scenario, dataset, total_inferences, max_consultat
     else:
         run_log["consultation_analysis"] = {"error": "No consultation dialogue recorded"}
 
-    # Info density is per-interview (computed on each worker above); the case-level
-    # score is the mean across workers, comparable to the single-doctor baselines.
+    # Per-interview above; the case-level score is the mean across workers, which is
+    # comparable to the single-doctor baselines.
     worker_densities = [w["info_density_score"] for w in run_log["workers"]]
     run_log["info_density_score"] = float(np.mean(worker_densities)) if worker_densities else 1.0
 
@@ -927,7 +929,6 @@ def run_hierarchical_scenario(scenario, dataset, total_inferences, max_consultat
 
 
 def run_hierarchical_experiment(dataset, total_inferences, consultation_turns, max_scenarios=1):
-    """Run a single dataset combination test"""
 
     scenario_loader = ScenarioLoader(dataset=dataset)
     scenarios_to_run = 1
@@ -940,28 +941,31 @@ def run_hierarchical_experiment(dataset, total_inferences, consultation_turns, m
     log_file = get_log_file(dataset)
     completed_scenario_ids = get_completed_scenarios(log_file)
 
-    for scenario_idx in _shard_range(min(NUM_SCENARIOS, max_scenarios)):
-        if scenario_idx in completed_scenario_ids:
-            #print(f"Completed, skipping scenario: {scenario_idx}", scenario_idx)
-            continue
-
+    _todo = [i for i in _shard_range(min(NUM_SCENARIOS, max_scenarios)) if i not in completed_scenario_ids]
+    _counts = {"sim": 0, "correct": 0}
+    _cnt_lock = threading.Lock()
+    def _work(scenario_idx):
         scenario = scenario_loader.get_scenario(id=scenario_idx)
-
         if scenario is None:
-            #print(f"Error loading scenario {scenario_idx}, skipping.")
-            continue
-
-        total_simulated_current_session += 1
+            return
         run_log, is_correct = run_hierarchical_scenario(
             scenario, dataset, total_inferences, consultation_turns, scenario_idx
         )
-
-        if is_correct:
-            total_correct_current_session += 1
-
         log_scenario_data(run_log, log_file)
+        with _cnt_lock:
+            _counts["sim"] += 1
+            if is_correct:
+                _counts["correct"] += 1
+    if THREADS > 1:
+        _get_client()
+        with ThreadPoolExecutor(max_workers=THREADS) as _ex:
+            list(_ex.map(_work, _todo))
+    else:
+        for _i in _todo:
+            _work(_i)
+    total_simulated_current_session += _counts["sim"]
+    total_correct_current_session += _counts["correct"]
 
-    # Update progress
     if total_simulated_current_session > 0:
         accuracy_current_session = (total_correct_current_session / total_simulated_current_session) * 100
 
@@ -970,7 +974,6 @@ def run_hierarchical_experiment(dataset, total_inferences, consultation_turns, m
 
         overall_accuracy_so_far = (overall_correct_count / overall_completed_count) * 100 if overall_completed_count > 0 else 0
 
-    # Calculate final statistics for this combination
     final_completed_count = len(completed_scenario_ids) + total_simulated_current_session
     if final_completed_count > 0:
         all_results = []
@@ -990,7 +993,6 @@ def run_hierarchical_experiment(dataset, total_inferences, consultation_turns, m
     return final_completed_count >= scenarios_to_run
 
 def main():
-    # Create argument parser for optional parameters
     parser = argparse.ArgumentParser(description='Run medical diagnosis simulation with bias testing')
     parser.add_argument('--dataset', choices=['MedQA', 'NEJM', 'NEJM_Ext', 'all'], default='all',
                       help='Which dataset to use (default: all)')
@@ -1006,10 +1008,8 @@ def main():
     global SHARD_START, SHARD_END
     SHARD_START, SHARD_END = args.start, args.end
 
-    # Determine which datasets to test
     datasets_to_test = ['MedQA', 'NEJM_Ext'] if args.dataset == 'all' else [args.dataset]
 
-    # Create summary report structures
     summary = {
         "start_time": datetime.now().isoformat(),
         "completed_combinations": 0,
@@ -1017,7 +1017,6 @@ def main():
         "results_by_combination": {}
     }
 
-    # Run each combination
     for dataset in datasets_to_test:
 
         completed = False
@@ -1028,9 +1027,7 @@ def main():
         except Exception as e:
             import traceback
             traceback.print_exc()
-            # Continue with next combination even if this one fails
 
-        # Update summary
         combination_key = f"{dataset}_hierarchical"
         log_file = get_log_file(dataset)
 
@@ -1050,7 +1047,6 @@ def main():
             if completed:
                 summary["completed_combinations"] += 1
 
-    # Save summary report
     summary["end_time"] = datetime.now().isoformat()
     summary["total_duration_seconds"] = (datetime.fromisoformat(summary["end_time"]) -
                                         datetime.fromisoformat(summary["start_time"])).total_seconds()

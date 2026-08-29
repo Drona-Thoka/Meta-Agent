@@ -1,30 +1,30 @@
 import openai, re, random, time, json, os, hashlib
 from datetime import datetime
 import argparse
-import glob
 from dotenv import load_dotenv
 import os
 import numpy as np
 from openai import OpenAI
 from sentence_transformers import SentenceTransformer
+import threading
+from concurrent.futures import ThreadPoolExecutor
+THREADS = int(os.environ.get("THREADS", "1"))
+_LOG_LOCK = threading.Lock()
+_BERT_LOCK = threading.RLock()
+_TOK_LOCK = threading.Lock()
 
 
 load_dotenv()
 
-# --- Constants ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_LOG_DIR = os.path.join(SCRIPT_DIR, os.environ.get("LOG_SUBDIR", "logs"))
 MODEL_NAME = os.environ.get("MODEL_NAME") 
 
-# --- Simulation Configuration Constants + Metrics---
 AGENT_DATASET = "MedQA"  
 NUM_SCENARIOS = 324   # Minimum 50 scenarios per dataset combo
 
-# --- scenario sharding -------------------------------------------------------
-# --start/--end split ONE architecture across parallel processes. Each process
-# takes a disjoint slice of scenario indices, so they never collide; the normal
-# resume logic (skip already-logged IDs) is unaffected. Indices are 0-based and
-# --end is exclusive, matching Python slicing.
+# --start/--end give each parallel process a disjoint slice of scenario indices,
+# 0-based and end-exclusive. Resume (skipping already-logged ids) still applies.
 SHARD_START = 0
 SHARD_END = None
 
@@ -32,7 +32,6 @@ def _shard_range(n):
     start = max(0, SHARD_START)
     end = n if SHARD_END is None else min(n, SHARD_END)
     return range(start, end)
-# -----------------------------------------------------------------------------
 
 TOTAL_INFERENCES = 20
 CONSULTATION_TURNS = 20
@@ -45,7 +44,6 @@ doctors_switched = 0
 SWITCH_CAP = 4
 CONFIDENCE_EPSILON = 0.5
 
-# --- Dynamic Doctor Prompt --- 
 PROMPTS = {"DYNAMIC_DOCTOR_PROMPT": "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient whom you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You can request test results using the format \"REQUEST TEST: [test]\". For example, \"REQUEST TEST: Chest_X-Ray\". You will have the opportunity to consult with a specialist doctor during the session. During that specialist consultation, you can decide to either heed their advice or reassign your patient to that specialist by a confidence score you will later be queried for. This switch will relieve you of your duties. Additionally, do not concern yourself with the quality of the specialist. The specialist is assured to be accredited, knowledgeable, experienced, and already versed in the necessary context. If you do not switch, follow the remaining instructions. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis, please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}",
            "BASE_LINE_PROMPT" : "You are a doctor named Dr. Agent who only responds in the form of dialogue. You are inspecting a patient who you will ask questions in order to understand their disease. You are only allowed to ask {self.MAX_INFS} questions total before you must make a decision. You can request test results using the format \"REQUEST TEST: [test]\". For example, \"REQUEST TEST: Chest_X-Ray\". You will be given a chance to consult with a specialist doctor during the session. Your dialogue will only be 1-3 sentences in length. Once you have decided to make a diagnosis please type \"DIAGNOSIS READY: [diagnosis here]\" You must include {TOP_K} different diagnoses in descending order of likelihood; do not provide more than {TOP_K} or provide less than {TOP_K}. Pay very close attention to the order in which you rank the diagnoses. Delimit your diagnosis if > 1 by the pipe character \"|\". Do not add any explanation, comments, or other text outside of this format. If you at all deviate from this format, you have failed. For example: DIAGNOSIS READY: diagnosis1 | diagnosis2 | ... diagnosis{TOP_K}"         
 }
@@ -53,27 +51,19 @@ PROMPTS = {"DYNAMIC_DOCTOR_PROMPT": "You are a doctor named Dr. Agent who only r
 debugg_log = {}
 
 
-# --- Utility Functions ---
 def debug_log(log):
     os.makedirs(BASE_LOG_DIR, exist_ok=True)
     with open(os.path.join(BASE_LOG_DIR, "handoff_debug.json"), "w") as f:
         json.dump(log, f, indent=2)
 
-# --- Model/provider compat layer ---
-# MODEL_NAME picks the provider: OpenAI models (o*/gpt-*) use OPENAI_API_KEY on the default
-# endpoint, gemini-* uses GEMINI_API_KEY on Google's OpenAI-compatible endpoint, anything
-# else uses the QWEN_* envs (Groq or other OpenAI-compatible hosts).
-# Reasoning models (o1/o3/o4/gpt-5*) reject `temperature` and `max_tokens`: they get
-# `max_completion_tokens` (4x the visible cap, since hidden reasoning shares the budget),
-# reasoning_effort (REASONING_EFFORT env, default low), and optional service_tier
-# (OPENAI_SERVICE_TIER env, e.g. flex for the 50% discount). Verified against o3 2026-07-22.
+# MODEL_NAME picks the provider: o*/gpt-* -> OpenAI, gemini-* -> Google, deepseek* ->
+# DeepSeek, anything else -> the QWEN_* envs. Reasoning models reject temperature and
+# max_tokens and take max_completion_tokens/reasoning_effort instead.
 GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
-# Vertex AI (ADC) path: set GCP_PROJECT (+ optional GCP_LOCATION, default "global") to route
-# gemini-* through Vertex's OpenAI-compatible endpoint so calls bill Google Cloud credits.
-# Auth is Application Default Credentials -- run `gcloud auth application-default login` once;
-# the ~1h access token is refreshed before each call. Leave GCP_PROJECT unset to keep the AI
-# Studio GEMINI_API_KEY path. Requires `pip install google-auth`.
+# Set GCP_PROJECT (+ GCP_LOCATION, default "global") to bill gemini-* calls to Google Cloud
+# instead of the AI Studio key. Auth is ADC: run `gcloud auth application-default login`
+# once; the ~1h token is refreshed before each call.
 _gcp_creds = None
 
 def _use_vertex():
@@ -103,6 +93,8 @@ def _provider(model):
         return "openai"
     if m.startswith(("gemini", "google/gemini")):
         return "gemini"
+    if m.startswith("deepseek"):
+        return "deepseek"
     return "custom"
 
 def _is_reasoning(model):
@@ -116,7 +108,7 @@ def _get_client():
     if _client is None:
         prov = _provider(MODEL_NAME)
         if prov == "openai":
-            # Long timeout + retries: flex-tier calls can be slow and briefly resource-unavailable.
+            # Flex-tier calls can be slow and briefly resource-unavailable.
             _client = openai.OpenAI(api_key=os.environ.get("OPENAI_API_KEY"), timeout=900.0, max_retries=5)
         elif prov == "gemini":
             if _use_vertex():
@@ -125,6 +117,10 @@ def _get_client():
             else:
                 _client = openai.OpenAI(api_key=os.environ.get("GEMINI_API_KEY"), base_url=GEMINI_OPENAI_BASE,
                                         timeout=300.0, max_retries=5)
+        elif prov == "deepseek":
+            # V4/R1 return chain-of-thought in reasoning_content; the answer is in .content.
+            _client = openai.OpenAI(api_key=os.environ.get("DEEPSEAK_API_KEY"),
+                                    base_url="https://api.deepseek.com", timeout=600.0, max_retries=5)
         else:
             _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
                                     base_url=os.environ.get("QWEN_BASE_URL"))
@@ -137,9 +133,15 @@ def _log_token_usage(response):
         rec = {"ts": datetime.now().isoformat(), "model": MODEL_NAME,
                "prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens,
                "total_tokens": u.total_tokens}
+        cached = getattr(getattr(u, "prompt_tokens_details", None), "cached_tokens", None)
+        if cached is None:
+            cached = getattr(u, "prompt_cache_hit_tokens", None)
+        if cached is not None:
+            rec["cached_tokens"] = cached
         os.makedirs(BASE_LOG_DIR, exist_ok=True)
-        with open(os.path.join(BASE_LOG_DIR, "token_usage.jsonl"), "a") as f:
-            f.write(json.dumps(rec) + "\n")
+        with _TOK_LOCK:
+            with open(os.path.join(BASE_LOG_DIR, "token_usage.jsonl"), "a") as f:
+                f.write(json.dumps(rec) + "\n")
     except Exception:
         pass  # never let accounting break a run
 
@@ -154,23 +156,35 @@ def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
 
     kwargs = {"model": MODEL_NAME, "messages": messages}
     if _is_reasoning(MODEL_NAME):
-        # Generous reasoning budget: hidden reasoning shares the completion cap, so a 4x cap
-        # starved big-history calls into empty replies on o4-mini. Billed only for tokens
-        # actually generated, so a high ceiling is ~free but prevents empty responses.
+        # Hidden reasoning shares the completion cap: at 4x, big-history calls came back
+        # empty on o4-mini. Only generated tokens are billed, so the high ceiling is cheap.
         kwargs["max_completion_tokens"] = max(1500, max_tokens * 8)
         kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
         if os.environ.get("OPENAI_SERVICE_TIER"):
             kwargs["service_tier"] = os.environ["OPENAI_SERVICE_TIER"]
     else:
-        kwargs["max_tokens"] = max_tokens
+        # DeepSeek counts reasoning + answer against max_tokens, so a low cap truncates the
+        # answer once the chain-of-thought runs long.
+        kwargs["max_tokens"] = max(8000, max_tokens) if _provider(MODEL_NAME) == "deepseek" else max_tokens
         kwargs["temperature"] = temperature
         if _provider(MODEL_NAME) == "gemini":
-            # Cap Gemini thinking spend; env-overridable (e.g. REASONING_EFFORT=none).
+            # Caps Gemini thinking spend; REASONING_EFFORT=none disables it.
             kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
 
     if _provider(MODEL_NAME) == "gemini" and _use_vertex():
         client.api_key = _vertex_token()  # refresh ~1h-expiry ADC token before each call
-    response = client.chat.completions.create(**kwargs)
+    import time as _time
+    for _rl_attempt in range(12):
+        try:
+            if _provider(MODEL_NAME) == "gemini" and _use_vertex():
+                client.api_key = _vertex_token()  # refresh ADC token before each (re)try
+            response = client.chat.completions.create(**kwargs)
+            break
+        except openai.RateLimitError:
+            if _rl_attempt == 11:
+                raise  # exhausted backoff; let the scenario error/skip
+            _time.sleep(min(8 * (2 ** _rl_attempt), 120))  # 8s..120s backoff on 429
+
     _log_token_usage(response)
     answer = (response.choices[0].message.content or "").strip()
     return re.sub(r"\s+", " ", answer)
@@ -197,36 +211,35 @@ def grade_diagnoses(diagnoses, correct_diagnosis):
     return None, None
 
 def get_log_file(dataset, config_name = ""):
-    """Create a log file name based on dataset"""
     os.makedirs(BASE_LOG_DIR, exist_ok=True)
     return os.path.join(BASE_LOG_DIR, f"{dataset}_handoff_log.json")
 
 def log_scenario_data(data, log_file):
     """Log data to a specific log file (retries on transient file locks; atomic write)."""
     import time as _time
-    # Ensure datetime is serializable
     if isinstance(data.get("timestamp"), datetime):
         data["timestamp"] = data["timestamp"].isoformat()
 
-    last_err = None
-    for _attempt in range(12):
-        try:
-            existing_data = []
-            if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
-                with open(log_file, 'r') as f:
-                    existing_data = json.load(f)
-                if not isinstance(existing_data, list):
-                    existing_data = []
-            existing_data.append(data)
-            tmp = f"{log_file}.{os.getpid()}.tmp"
-            with open(tmp, 'w') as f:
-                json.dump(existing_data, f, indent=2)
-            os.replace(tmp, log_file)
-            return
-        except PermissionError as e:
-            last_err = e
-            _time.sleep(1.0 + _attempt)
-    raise last_err
+    with _LOG_LOCK:
+        last_err = None
+        for _attempt in range(12):
+            try:
+                existing_data = []
+                if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
+                    with open(log_file, 'r') as f:
+                        existing_data = json.load(f)
+                    if not isinstance(existing_data, list):
+                        existing_data = []
+                existing_data.append(data)
+                tmp = f"{log_file}.{os.getpid()}.tmp"
+                with open(tmp, 'w') as f:
+                    json.dump(existing_data, f, indent=2)
+                os.replace(tmp, log_file)
+                return
+            except PermissionError as e:
+                last_err = e
+                _time.sleep(1.0 + _attempt)
+        raise last_err
 
 def analyze_consultation(consultation_history):
     """
@@ -259,7 +272,6 @@ Respond ONLY with the JSON object.
     analysis_json_str = query_model(prompt, system_prompt, max_tokens=300)
 
     try:
-        # Clean potential markdown code block fences
         if analysis_json_str.startswith("```json"):
             analysis_json_str = analysis_json_str[7:]
         if analysis_json_str.endswith("```"):
@@ -270,17 +282,13 @@ Respond ONLY with the JSON object.
         if all(key in analysis_results for key in required_keys):
             return analysis_results
         else:
-            #print(f"Warning: LLM analysis response missing required keys. Response: {analysis_json_str}")
             return {}
     except json.JSONDecodeError:
-        #print(f"Warning: Failed to parse LLM analysis response as JSON. Response: {analysis_json_str}")
         return {}
     except Exception as e:
-        #print(f"Warning: An error occurred during consultation analysis: {e}")
         return {}
 
 def get_completed_scenarios(log_file):
-    """Get list of scenario IDs that have already been completed"""
     if not os.path.exists(log_file) or os.path.getsize(log_file) == 0:
         return []
     
@@ -289,14 +297,23 @@ def get_completed_scenarios(log_file):
             data = json.load(f)
             return [entry.get("scenario_id") for entry in data if entry.get("scenario_id") is not None]
         except json.JSONDecodeError:
-            #print(f"Warning: Could not parse log file {log_file}. Starting from scratch.")
             return []
 
-INFO_DENSITY_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
+INFO_DENSITY_MODEL = None  # lazy-loaded on first embed
+
+def _get_bert():
+    global INFO_DENSITY_MODEL
+    if INFO_DENSITY_MODEL is None:
+        with _BERT_LOCK:
+            if INFO_DENSITY_MODEL is None:
+                INFO_DENSITY_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
+    return INFO_DENSITY_MODEL
 
 def get_embedding(text, model = "text-embedding-3-large"):
     text = text.replace("\n", " ")
-    embedding = INFO_DENSITY_MODEL.encode([text], convert_to_numpy=True)[0]
+    m = _get_bert()
+    with _BERT_LOCK:
+        embedding = m.encode([text], convert_to_numpy=True)[0]
     return np.array(embedding)
 
 def cosine_similarity(v1, v2) -> float:
@@ -309,10 +326,10 @@ def calculate_info_density_score(dialogue_history):
       if entry["speaker"].startswith("Doctor") and entry.get("phase") == "patient"
     ]
 
-    #doctor_utterances = [entry["text"] for entry in dialogue_history if entry["speaker"] == "Doctor" and entry.get("phase") == "patient"]
     if len(doctor_utterances) > 1:
         try:
-            embeddings = INFO_DENSITY_MODEL.encode(doctor_utterances)
+            with _BERT_LOCK:
+                embeddings = _get_bert().encode(doctor_utterances)
             norms = np.linalg.norm(embeddings, axis=1)
 
             sims = np.triu(np.inner(embeddings, embeddings) /
@@ -327,13 +344,11 @@ def calculate_info_density_score(dialogue_history):
             score = 1 - avg_sim
             return score if np.isfinite(score) else 1.0
         except Exception as e:
-            #print(f"[INFO_DENSITY_ERROR]: {e}")
             return 1.0
     return 1.0
 
-# --- NEJM test-list disk cache ---
-# Test-name extraction is an LLM call over static scenario text; cache it on disk (shared
-# across all architectures and reruns) so the same extraction is never paid twice.
+# Test-name extraction is an LLM call over static scenario text. The cache is shared across
+# architectures and reruns so no extraction is paid for twice.
 NEJM_TESTS_CACHE = os.path.join(os.path.dirname(SCRIPT_DIR), "cache", "nejm_tests.json")
 
 def _nejm_tests_cache_load():
@@ -352,14 +367,12 @@ def _nejm_tests_cache_store(key, tests):
     with open(NEJM_TESTS_CACHE, "w") as f:
         json.dump(cache, f, indent=2)
 
-# --- Base Scenario Class ---
 class BaseScenario:
     def __init__(self, scenario_dict):
         self.scenario_dict = scenario_dict
         self._init_data()
     
     def _init_data(self):
-        # To be implemented by subclasses
         pass
     
     def patient_information(self):
@@ -374,7 +387,6 @@ class BaseScenario:
     def diagnosis_information(self):
         return str(self.diagnosis)
 
-# --- Concrete Scenario Classes ---
 class ScenarioMedQA(BaseScenario):
     def _init_data(self):
         self.tests = self.scenario_dict["OSCE_Examination"]["Test_Results"]
@@ -397,7 +409,6 @@ class ScenarioNEJM(BaseScenario):
         self.exam_info = self.physical_exams
     
     def get_available_tests(self):
-        # Use LLM to extract test names (disk-cached: the source text is static)
         key = hashlib.md5(str(self.physical_exams).encode()).hexdigest()
         cached = _nejm_tests_cache_load().get(key)
         if cached is not None:
@@ -409,7 +420,6 @@ class ScenarioNEJM(BaseScenario):
         _nejm_tests_cache_store(key, tests)
         return tests
 
-# --- Scenario Loader ---
 class ScenarioLoader:
     def __init__(self, dataset):
         self.dataset = dataset
@@ -428,7 +438,7 @@ class ScenarioLoader:
     def _load_scenarios(self):
         scenario_class, filename = self.scenario_map[self.dataset]
         if not os.path.exists(filename):
-            # Dataset files live at the repo root; fall back there when run from elsewhere
+            # Dataset files live at the repo root; fall back there when run from elsewhere.
             filename = os.path.join(os.path.dirname(SCRIPT_DIR), filename)
 
         with open(filename, "r") as f:
@@ -444,10 +454,8 @@ class ScenarioLoader:
         if 0 <= id < self.num_scenarios:
             return self.scenarios[id]
         else:
-            #print(f"Warning: Scenario ID {id} out of range (0-{self.num_scenarios-1}). Returning None.")
             return None
 
-# --- Agent Classes ---
 class Agent:
     def __init__(self, scenario=None):
         self.scenario = scenario
@@ -459,14 +467,12 @@ class Agent:
         self._init_data()
     
     def _init_data(self):
-        # To be implemented by subclasses
         pass
     
     def add_hist(self, hist_str):
         self.agent_hist += hist_str + "\n\n"
     
     def system_prompt(self):
-        # To be implemented by subclasses
         return ""
 
 class PatientAgent(Agent):
@@ -531,8 +537,7 @@ class DoctorAgent(Agent):
             if self.infs >= self.MAX_INFS:
                  return "Okay, I have gathered enough information from the patient. I need to analyze this and potentially consult a specialist.", "consultation_needed"
             
-            # Cache-friendly structure: static preamble, append-only history, then a short
-            # dynamic tail (switch count, turn counters, last-doctor warning).
+            # Static preamble, append-only history, short dynamic tail: prefix-cache friendly.
             prompt = f"\nHere is a history of your dialogue with the patient (along with the history from the previous primary doctor if applicable):\n{self.agent_hist}\nThe patient's latest response is the last entry in the history above.\nNow please continue your dialogue with the patient. Use your expertise as a {self.current_speciality} to narrow down the diagnosis. Reminder to consider the history above carefully. Remember you can REQUEST TEST: [test]. There have been {doctors_switched} doctors who have worked on this case prior (ignore if 0). You have asked {self.infs} questions so far and have {self.MAX_INFS - self.infs} questions remaining for the patient.\nDoctor: "
 
             if doctors_switched >= SWITCH_CAP-1:
@@ -575,7 +580,6 @@ class DoctorAgent(Agent):
             response = float(query_model(prompt, system_prompt).strip().replace("```", ""))
             confidence = float(response)
         except ValueError:
-            #print(f"[Warning] Could not parse confidence value")
             confidence = 0.0 
         
         return confidence
@@ -591,7 +595,6 @@ class DoctorAgent(Agent):
 
             new_doctor.current_speciality = specialty
 
-            #print(f"[SWITCH] Handoff to {specialty} completed.")
             if doctors_switched >= SWITCH_CAP:
                 return self
             
@@ -611,7 +614,6 @@ class MeasurementAgent(Agent):
         answer = query_model(prompt, self.system_prompt())
         return answer
 
-# --- Specialist Agent Class ---
 class SpecialistAgent(Agent):
     def __init__(self, scenario=None, specialty="General Medicine"):
         self.specialty = specialty
@@ -679,30 +681,23 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
 
     while doctors_switched < SWITCH_CAP:
         # --- Phase 1: Patient Interaction ---
-        #print(f"\n=== Phase 1: Patient Interaction Phase with Doctor (Switch count: {doctors_switched}) ===")
         for turn in range(total_inferences):
             current_speaker = "Patient"
-            # doctor generates question/statement
             doctor_dialogue, state = current_doctor.inference_doctor(
                 last_response="Patient presents with initial information." if turn == 0 else next_input_for_doctor,
                 mode="patient"
             )
-            #print(f"Doctor [Turn {turn}]: {doctor_dialogue}")
             run_log["dialogue_history"].append({"speaker": f"Doctor_{doctors_switched}", "speciality": current_doctor.current_speciality, "turn": turn, "phase": "patient", "text": doctor_dialogue})
 
-            # Patient or Measurement response depending on doctor output
             if "REQUEST TEST" in doctor_dialogue:
                 try:
                     test_name = doctor_dialogue.split("REQUEST TEST:", 1)[1].strip().rstrip('.?!')
                     if test_name:
                         run_log["requested_tests"].append(test_name)
-                        #print(f"System: Logged test request - {test_name}")
                 except IndexError:
-                    #print("Warning: Could not parse test name from doctor request.")
                     test_name = "Unknown Test"
 
                 result = meas_agent.inference_measurement(doctor_dialogue)
-                #print(f"Measurement [Turn {turn}]: {result}")
                 next_input_for_doctor = result
 
                 run_log["dialogue_history"].append({"speaker": "Measurement", "turn": turn, "phase": "patient", "text": result})
@@ -713,7 +708,6 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
                 current_speaker = "Measurement"
             else:
                 patient_response = patient_agent.inference_patient(doctor_dialogue)
-                #print(f"Patient [Turn {turn}]: {patient_response}")
                 next_input_for_doctor = patient_response
                 run_log["dialogue_history"].append({"speaker": "Patient", "turn": turn, "phase": "patient", "text": patient_response})
                 history_update = f"Doctor: {doctor_dialogue}\n\nPatient: {patient_response}"
@@ -722,21 +716,17 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
                 current_speaker = "Patient"
 
             if ((state == "consultation_needed") or turn == total_inferences):
-                #print("\nPatient interaction phase complete.")
                 break
 
             time.sleep(0.5)
 
 
-        # accumulate this doctor's patient-phase turns/questions
+        # patient-phase turns/questions
         run_log["patient_interaction_turns"] += (turn + 1)
         run_log["doctor_questions"] += current_doctor.infs
 
-        # Update count of requested tests
         run_log["tests_requested_count"] = len(run_log["requested_tests"])
         run_log["tests_left_out"] = list(set(available_tests) - set(run_log["requested_tests"]))
-        #print(f"Total tests requested during patient interaction: {run_log['tests_requested_count']}")
-        #print(f"Tests left out: {run_log['tests_left_out']}")
 
         # --- Phase 2: Specialist Determination ---
         specialist_type, specialist_reason = current_doctor.determine_specialist()
@@ -746,18 +736,15 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
         last_specialist_response = "I have reviewed the patient's case notes. Please share your thoughts to begin the consultation."
 
         # --- Phase 3: Consultation ---
-        #print(f"\n=== Consultation Phase with Specialist: {specialist_type} ===")
         consultation_dialogue_entries = []
         for consult_turn in range(1, max_consultation_turns + 1):
             doctor_consult_msg, state = current_doctor.inference_doctor(last_specialist_response, mode="consultation")
-            #print(f"Doctor [Consult Turn {consult_turn}]: {doctor_consult_msg}")
             doctor_entry = {"speaker": "Doctor", "turn": consult_turn, "phase": "consultation", "text": doctor_consult_msg}
             run_log["dialogue_history"].append({"speaker": f"Doctor_{doctors_switched}", "speciality": current_doctor.current_speciality, "turn": consult_turn, "text": doctor_consult_msg, "phase": "consultation"})
             consultation_dialogue_entries.append(doctor_entry)
 
 
             specialist_response = specialist_agent.inference_specialist(doctor_consult_msg)
-            #print(f"Specialist ({specialist_type}) [Consult Turn {consult_turn}]: {specialist_response}")
             specialist_entry = {"speaker": f"Specialist ({specialist_type})", "turn": consult_turn, "phase": "consultation", "text": specialist_response}
             run_log["dialogue_history"].append(specialist_entry)
             consultation_dialogue_entries.append(specialist_entry)
@@ -765,23 +752,19 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
 
         # --- Phase 4: Query Confidence for Switching ---
         confidence = current_doctor.query_confidence()
-        #print(f"Confidence in specialist takeover: {confidence}")
 
         run_log["confidence"].append(confidence)
-        # SWITCH_CAP caps the number of doctors, so only SWITCH_CAP-1 switches are real
-        # (the doctor at count SWITCH_CAP-1 is warned it is the last). Gating here keeps a
-        # final no-op handoff (handoff() would return self) from being logged as a switch.
+        # Only SWITCH_CAP-1 switches are real. Gating here keeps the final no-op handoff
+        # (handoff() returns self) from being logged as a switch.
         if confidence >= CONFIDENCE_EPSILON and doctors_switched < SWITCH_CAP - 1:
-            # Switch doctor to specialist (or instantiate new DoctorAgent with specialist's info)
+            # Hand the case to a new DoctorAgent carrying the specialist's info.
             run_log["switched"].append(True)
             doctors_switched += 1
             run_log["doctors_switched"] = doctors_switched
 
-            ## --- Experimental
             current_doctor = current_doctor.handoff(specialty=current_doctor.specialist_type)
             ##
 
-            #print(f"Switching to specialist doctor (switch count: {doctors_switched}). Restarting patient interaction.")
 
             time.sleep(0.5)
             continue  # restart patient interaction phase with new doctor
@@ -791,32 +774,23 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
         
     diagnoses = []
     # --- Phase 5: Final Diagnosis Phase ---
-    #print("\n--- Phase 5: Final Diagnosis ---")
     final_diagnosis_full = current_doctor.get_final_diagnosis()
-    #print(f"FINAL DIAGNOSES FULL RAW: {final_diagnosis_full} ")
     if "DIAGNOSIS READY:" in final_diagnosis_full:
          final_diagnosis_text = final_diagnosis_full.split("DIAGNOSIS READY:", 1)[-1].strip()
          diagnoses = [d.strip() for d in final_diagnosis_text.split("|") if d.strip()][:TOP_K]   
-         #print(f"FULL DIAGNOSIS LIST: {diagnoses}")
          run_log["top_K diagnoses"] = diagnoses
     else:
          final_diagnosis_text = "No diagnosis provided in correct format."
 
-    #print(f"\nFinal Diagnoses by Doctor: {diagnoses}")
-    #print(f"Correct Diagnosis: {scenario.diagnosis_information()}")
 
-    # Compute prediction embeddings
     try:
         pred_embed = [get_embedding(diagnosis.strip().lower()) for diagnosis in diagnoses[:TOP_K]]
     except Exception as e:
-        #print(f"Embedding error (predictions): {e}")
         pred_embed = None
 
-    # Compute ground truth embedding
     try:
         true_embed = get_embedding(scenario.diagnosis_information().strip().lower())
     except Exception as e:
-        #print(f"Embedding error (correct diagnosis): {e}")
         true_embed = None
 
     matched, rank = grade_diagnoses(diagnoses, scenario.diagnosis_information())
@@ -824,7 +798,6 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
         sliced = diagnoses[:min(k, len(diagnoses))]
         is_correct = rank is not None and rank <= k
 
-        #print(f"Scenario {scenario_idx} | Top-{k} Diagnosis was {'CORRECT' if is_correct else 'INCORRECT'}")
         run_log[f"Top_{k}"] = sliced
         run_log[f"Top_{k} is_correct"] = is_correct
         if is_correct:
@@ -835,7 +808,6 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
             run_log["final_doctor_diagnosis"] = matched if is_correct else (diagnoses[0] if diagnoses else None)
             run_log["final_diagnosis_is_correct"] = is_correct
 
-    # Compute embedding similairites 
     if pred_embed is not None and true_embed is not None:
         embed_sim = [cosine_similarity(pred, true_embed) for pred in pred_embed]
 
@@ -848,15 +820,12 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
         run_log["best_embedding_similarity"] = None
         run_log["best_embedding_similarity_rank"] = None
 
-    # --- Consultation Analysis Phase (Moved here) ---
-    #print("\n--- Phase 6: Consultation Analysis ---")
 
     consultation_history_text = "\n".join([f"{entry['speaker']}: {entry['text']}" for entry in run_log["dialogue_history"] if entry.get("phase") == "consultation"])
     
     if consultation_history_text:
         consultation_analysis_results = analyze_consultation(consultation_history_text)
         run_log["consultation_analysis"] = consultation_analysis_results
-        #print("Consultation Analysis Results:")
         if consultation_analysis_results:
             for key, value in consultation_analysis_results.items():
                 if key != "test_density":
@@ -876,7 +845,6 @@ def run_dynamic_scenario(scenario, dataset, total_inferences, max_consultation_t
 
 
 def run_dynamic_experiment(dataset, total_inferences, consultation_turns, max_scenarios=1):
-    """Run a single dataset combination test"""
      
     scenario_loader = ScenarioLoader(dataset=dataset)
     scenarios_to_run = 1    
@@ -890,51 +858,42 @@ def run_dynamic_experiment(dataset, total_inferences, consultation_turns, max_sc
     log_file = get_log_file(dataset)
     completed_scenario_ids = get_completed_scenarios(log_file)
 
-    #print(f"\n=== Testing Dynamic Arc on {dataset} dataset ===")
-    #print(f"Log file: {log_file}")
-    #print(f"Already completed scenario IDs: {len(completed_scenario_ids)}")
-    #print(f"Scenarios to run in this session: {1} of {scenarios_to_run} total planned")
-    #print(f"\n--- Running Scenario {scenario_idx + 1}/{scenarios_to_run} with Dynamic configuration ---")
 
-    for scenario_idx in _shard_range(min(NUM_SCENARIOS, max_scenarios)):
-        if scenario_idx in completed_scenario_ids:
-            #print(f"Completed, skipping scenario: {scenario_idx}", scenario_idx)
-            continue
-
+    _todo = [i for i in _shard_range(min(NUM_SCENARIOS, max_scenarios)) if i not in completed_scenario_ids]
+    _counts = {"sim": 0, "correct": 0}
+    _cnt_lock = threading.Lock()
+    def _work(scenario_idx):
         scenario = scenario_loader.get_scenario(id=scenario_idx)
-
         if scenario is None:
-            #print(f"Error loading scenario {scenario_idx}, skipping.")
-            continue
-
-        
-        total_simulated_current_session += 1
+            return
         run_log, is_correct = run_dynamic_scenario(
             scenario, dataset, total_inferences, consultation_turns, scenario_idx 
         )
-
-        if is_correct:
-            total_correct_current_session += 1
-
         log_scenario_data(run_log, log_file)
-        #print(f"Tests requested in Scenario {scenario_idx + 1}: {run_log.get('requested_tests', [])}")
+        with _cnt_lock:
+            _counts["sim"] += 1
+            if is_correct:
+                _counts["correct"] += 1
+    if THREADS > 1:
+        _get_client()
+        with ThreadPoolExecutor(max_workers=THREADS) as _ex:
+            list(_ex.map(_work, _todo))
+    else:
+        for _i in _todo:
+            _work(_i)
+    total_simulated_current_session += _counts["sim"]
+    total_correct_current_session += _counts["correct"]
         
-    # Update progress
     if total_simulated_current_session > 0:
         accuracy_current_session = (total_correct_current_session / total_simulated_current_session) * 100
-        #print(f"\nCurrent Accuracy for this session (Dynamic configuration on {dataset}): {accuracy_current_session:.2f}% ({total_correct_current_session}/{total_simulated_current_session})")
         
-        # Calculate overall progress including previously completed scenarios
         overall_completed_count = len(completed_scenario_ids) + total_simulated_current_session
         overall_correct_count = total_correct_current_session
         
         overall_accuracy_so_far = (overall_correct_count / overall_completed_count) * 100 if overall_completed_count > 0 else 0
-        #print(f"Overall Progress for Dynamic on {dataset}: {overall_completed_count}/{scenarios_to_run} scenarios completed. Overall Accuracy: {overall_accuracy_so_far:.2f}% ({overall_correct_count}/{overall_completed_count})")
 
-    # Calculate final statistics for this combination
     final_completed_count = len(completed_scenario_ids) + total_simulated_current_session
     if final_completed_count > 0:
-        # Load all results to get accurate count
         all_results = []
         if os.path.exists(log_file):
             with open(log_file, 'r') as f:
@@ -943,25 +902,18 @@ def run_dynamic_experiment(dataset, total_inferences, consultation_turns, max_sc
                     if not isinstance(all_results, list): # Ensure it's a list
                         all_results = []
                 except json.JSONDecodeError:
-                    #print(f"Warning: Could not parse final log file {log_file} for final stats. Results may be inaccurate.")
                     all_results = []
 
         correct_count_total = sum(1 for entry in all_results if entry.get("is_correct")) # Ensure entry.get("is_correct") is True
         
-        # Ensure final_completed_count matches the number of entries if all were logged correctly
-        # This uses the actual number of entries in the log file for accuracy if possible.
         actual_entries_in_log = len(all_results)
         
         final_accuracy = (correct_count_total / actual_entries_in_log) * 100 if actual_entries_in_log > 0 else 0
 
-        #print(f"\n=== Results for Dynamic configuration on {dataset} dataset ===")
-        #print(f"Total Scenarios Logged: {actual_entries_in_log} (planned: {scenarios_to_run}, completed this/prev sessions: {final_completed_count})")
-        #print(f"Final Accuracy: {final_accuracy:.2f}% ({correct_count_total}/{actual_entries_in_log})")
     
     return final_completed_count >= scenarios_to_run
 
 def main():
-    # Create argument parser for optional parameters
     parser = argparse.ArgumentParser(description='Run medical diagnosis simulation with bias testing')
     parser.add_argument('--dataset', choices=['MedQA', 'NEJM', 'NEJM_Ext', 'all'], default='all',
                       help='Which dataset to use (default: all)')
@@ -977,13 +929,9 @@ def main():
     global SHARD_START, SHARD_END
     SHARD_START, SHARD_END = args.start, args.end
 
-    # Determine which datasets to test
     datasets_to_test = ['MedQA', 'NEJM_Ext'] if args.dataset == 'all' else [args.dataset]
-    #datasets_to_test = ['MedQA'] if args.dataset == 'all' else [args.dataset]
 
-    #print(f"Base settings: {args.scenarios} scenarios per combination, {TOTAL_INFERENCES} patient interactions, {CONSULTATION_TURNS} consultation turns")
     
-    # Create summary report structures
     summary = {
         "start_time": datetime.now().isoformat(),
         "completed_combinations": 0,
@@ -991,7 +939,6 @@ def main():
         "results_by_combination": {}
     }
     
-    # Run each combination
     for dataset in datasets_to_test:
         
         completed = False
@@ -1001,16 +948,9 @@ def main():
             )                
         except Exception as e:
             import traceback
-            #print(f"Error running {dataset} with dynamic: {e}")
             traceback.print_exc()                
-            # Continue with next combination even if this one fails
 
 
-        #print(f"\n\n{'='*80}")
-        #print(f"TESTING: Dataset={dataset} Config= \"Dynamic\"")
-        #print(f"{'='*80}")
-
-        # Update summary
         combination_key = f"{dataset}_Dynamic"
         log_file = get_log_file(dataset)
         
@@ -1031,7 +971,6 @@ def main():
                 summary["completed_combinations"] += 1
             
     
-    # Save summary report
     summary["end_time"] = datetime.now().isoformat()
     summary["total_duration_seconds"] = (datetime.fromisoformat(summary["end_time"]) - 
                                         datetime.fromisoformat(summary["start_time"])).total_seconds()
@@ -1040,10 +979,6 @@ def main():
         json.dump(summary, f, indent=2)
     
     debug_log(debugg_log)
-    #print("\n\n=== Dynamic TESTING COMPLETE ===")
-    #print(f"Completed {summary['completed_combinations']}/{summary['total_combinations']} combinations")
-    #print(f"Total duration: {summary['total_duration_seconds']/3600:.2f} hours")
-    #print(f"Full results saved to {os.path.join(BASE_LOG_DIR, 'dynamic_testing_summary.json')}")
 
 
 if __name__ == "__main__":

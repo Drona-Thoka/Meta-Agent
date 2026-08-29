@@ -19,7 +19,7 @@ $env:HF_HUB_OFFLINE    = "1"        # use the local SentenceTransformer cache
 Model swap is just `$env:MODEL_NAME` — `gemini-3-flash` (needs `GEMINI_API_KEY` in `.env`),
 any Groq model (keeps `QWEN_*`), etc. The compat layer routes provider + params automatically.
 
-> **Flash-Lite re-run:** paste-ready commands are in `RUN_COMMANDS_FLASH.txt`
+> **Flash-Lite re-run:** paste-ready commands are in `RUN_COMMANDS.txt`
 > (`gemini-3.1-flash-lite`, full 8 arms). Every `query_model` now logs `response.usage` to
 > `*/logs/token_usage.jsonl`; run `python analyze_tokens.py` for measured cost. The 5 baselines'
 > `log_scenario_data` is now atomic + retry-safe (was racy under sharding), and
@@ -31,7 +31,7 @@ Existing baseline logs predate the bug-fixes AND the model, so regenerate from s
 
 ```powershell
 if (Test-Path baselines/logs) { Rename-Item baselines/logs ("baselines/logs_pre_o4mini_" + (Get-Date -Format yyyyMMdd)) }
-if (Test-Path dynamics/logs)  { Rename-Item dynamics/logs  ("dynamics/logs_pre_o4mini_"  + (Get-Date -Format yyyyMMdd)) }
+if (Test-Path orchestration/logs)  { Rename-Item orchestration/logs  ("orchestration/logs_pre_o4mini_"  + (Get-Date -Format yyyyMMdd)) }
 ```
 
 ## 2. Baselines — builds the grid (run these first)
@@ -53,15 +53,15 @@ which was below the "min 50 per dataset" bar. Plain `--dataset NEJM` still works
 
 Wall-clock note: handoff/hierarchical are the slow arms (hundreds of sequential calls/scenario)
 and set the critical path. With the five baselines in five terminals, total wall-clock is
-approximately **handoff alone (~93 hrs)** — the other four arms plus both dynamics arms fit
+approximately **handoff alone (~93 hrs)** — the other four arms plus both orchestration arms fit
 underneath it. See the estimate tables below. If that's too slow, ask for the `--start/--end`
 scenario-shard flag to split handoff across several processes (saves ~2 nights).
 
 ## 3. Dynamics — live meta-architectures (after or alongside baselines)
 
 ```powershell
-python dynamics/adjust.py     --dataset all   # Dynamic-Alteration: controller picks + tunes a baseline
-python dynamics/generator.py  --dataset all   # Dynamic-Generation: LLM designs a novel pipeline
+python orchestration/reconfiguration.py     --dataset all   # Dynamic-Alteration: controller picks + tunes a baseline
+python orchestration/generate.py  --dataset all   # Dynamic-Generation: LLM designs a novel pipeline
 ```
 
 ## 4. Selection family — reads the grid (run AFTER all 5 baselines finish)
@@ -70,9 +70,9 @@ These need every baseline log present; they make 1 router call/scenario (grid, o
 (random), then look up outcomes. Fast and cheap.
 
 ```powershell
-python dynamics/grid_selection.py    --dataset all   # blind LLM router
-python dynamics/oracle_selection.py  --dataset all   # router sees the answer (upper bound)
-python dynamics/random_selection.py  --dataset all   # uniform random (floor)
+python orchestration/dynamic_selection.py    --dataset all   # blind LLM router
+python orchestration/oracle_selection.py  --dataset all   # router sees the answer (upper bound)
+python orchestration/random_selection.py  --dataset all   # uniform random (floor)
 ```
 
 ## 5. Analysis

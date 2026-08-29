@@ -1,10 +1,14 @@
-regex==2023.12.25
-openai==0.28.0
-replicate==0.23.1
-argparse
-transformers
-datasets
-anthropic
-langgraph
-langchain-core
-google-auth  # only for the Vertex AI (ADC) gemini path; `gcloud auth application-default login`
+# Versions are the ones the reported runs were executed with.
+# Python 3.13.
+
+# --- experiment runners ---
+openai==1.93.0                  # every provider is reached through the OpenAI-compatible client
+python-dotenv==1.1.1
+sentence-transformers==5.0.0    # all-MiniLM-L6-v2, for the information-density metric
+langgraph==1.2.9                # generate architecture only (orchestration/generate.py)
+google-auth==2.56.2             # Vertex AI (ADC) path for gemini-*; skip if using GEMINI_API_KEY
+
+# --- figures and analysis ---
+numpy==2.4.2
+matplotlib==3.10.8
+scipy==1.17.1

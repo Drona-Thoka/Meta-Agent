@@ -1,98 +1,132 @@
 ===============================================================================
- RUN COMMANDS  -  Meta-Agent experiment suite (o4-mini)
- Grid: MedQA 214 + NEJM_Ext 120 = 334 scenarios per architecture
- Everything is RESUMABLE: re-running any command skips already-logged scenarios.
+ RUN COMMANDS  -  Meta-Agent experiment suite
+ Grid: MedQA 214 + NEJM_Ext 120 = 334 scenarios per architecture.
+ Everything is RESUMABLE: re-running any command skips already-logged scenarios,
+ so a crashed terminal is harmless - just re-run its exact command.
 ===============================================================================
 
 -------------------------------------------------------------------------------
- STEP 0 - PASTE THIS FIRST IN EVERY NEW TERMINAL
+ STEP 1 - SESSION ENVIRONMENT  (paste in every new terminal)
 -------------------------------------------------------------------------------
-cd C:\Users\Thoka\OneDrive\Drona\Meta-Agent
-$env:MODEL_NAME="o4-mini"; $env:OPENAI_SERVICE_TIER="flex"; $env:REASONING_EFFORT="low"; $env:HF_HUB_OFFLINE="1"
+cd <path-to-repo>
+$env:HF_HUB_OFFLINE="1"          # use the local SentenceTransformer cache
+
+Then ONE of the following model blocks. LOG_SUBDIR keeps each model's logs in
+its own tree, so runs never overwrite each other.
+
+  # --- o4-mini (OpenAI) ---
+  $env:MODEL_NAME="o4-mini"; $env:REASONING_EFFORT="low"
+  $env:OPENAI_SERVICE_TIER="flex"     # 50% discount, higher latency; omit for standard
+  $env:LOG_SUBDIR="logs"
+
+  # --- Gemini Flash-Lite via Vertex AI (bills GCP credits) ---
+  $env:MODEL_NAME="google/gemini-3.1-flash-lite"; $env:REASONING_EFFORT="low"
+  $env:GCP_PROJECT="YOUR_GCP_PROJECT_ID"; $env:GCP_LOCATION="global"
+  $env:LOG_SUBDIR="logs_flash"
+
+  # --- DeepSeek v4-pro ---
+  $env:MODEL_NAME="deepseek-v4-pro"; $env:THREADS="50"
+  $env:LOG_SUBDIR="logs_deepseek"
+
+Notes:
+ * On Vertex, MODEL_NAME MUST be the publisher form "google/gemini-3.1-flash-lite".
+   The bare "gemini-3.1-flash-lite" returns 400 "Malformed publisher model ...
+   expected '<publisher>/<model>'". (Verified 2026-08-03.)
+ * GCP_PROJECT is the switch: set it -> Vertex; unset it + set GEMINI_API_KEY ->
+   AI Studio (does NOT draw down Cloud credits).
+ * REASONING_EFFORT is the main cost dial on reasoning models: hidden reasoning
+   tokens bill as output.
 
 
 -------------------------------------------------------------------------------
- STEP 1 - ARCHIVE OLD LOGS  --  ALREADY DONE (2026-07-23). SKIP THIS.
+ STEP 0 (Vertex only) - ONE-TIME AUTH
 -------------------------------------------------------------------------------
-Only needed again if you re-run with a DIFFERENT model and want separate logs:
+Cloud credit is spent via VERTEX AI, not the AI Studio key. Service-account KEYS
+are blocked by the org policy `iam.disableServiceAccountKeyCreation` (Google
+"Secure by Default", on even for personal accounts), so authenticate with USER
+credentials via gcloud ADC - no key file:
 
-if (Test-Path baselines/logs) { Rename-Item baselines/logs ("logs_old_" + (Get-Date -Format yyyyMMdd)) }
-if (Test-Path dynamics/logs)  { Rename-Item dynamics/logs  ("logs_old_" + (Get-Date -Format yyyyMMdd)) }
+  1. pip install google-auth
+  2. Install the Google Cloud CLI (gcloud).
+  3. Enable the "Vertex AI API" in the project that holds the billing account:
+       https://console.cloud.google.com/apis/library/aiplatform.googleapis.com
+  4. gcloud auth application-default login
+     gcloud auth application-default set-quota-project YOUR_PROJECT_ID
+
+That writes %APPDATA%\gcloud\application_default_credentials.json, which
+google.auth.default() auto-discovers. Do NOT set GOOGLE_APPLICATION_CREDENTIALS.
+The refresh token persists, so it survives a multi-day run. On a mid-run 401,
+re-run the login and restart the crashed command.
 
 
-===============================================================================
- NIGHT MODE  -  8 processes  (close Chrome first)
- RAM: ~3.5 GB physical, ~14.2 GB commit. Fits. 9 is the hard ceiling.
- One terminal each. Paste STEP 0 in each terminal before its command.
+-------------------------------------------------------------------------------
+ STEP 2 - SMOKE TEST  (2 scenarios, ~1 min; confirms auth + logging)
+-------------------------------------------------------------------------------
+python baselines/solo.py --dataset MedQA --start 0 --end 2
 
- IMPORTANT: --start/--end are PER-DATASET indices (MedQA=214, NEJM_Ext=120),
- NOT the 334 combined grid. That's why we shard handoff by naming ONE dataset
- and splitting IT - never "--dataset all --start N". No autoclicker: sleep is
- set to Never, so processes survive on their own; an autoclicker just clicks
- terminals closed. Launch, confirm each shows activity, then leave it alone.
-===============================================================================
-
---- handoff = critical path, 3 terminals (balanced, per-dataset) --------------
-[1] python baselines/handoff.py --dataset MedQA    --start 0   --end 107
-[2] python baselines/handoff.py --dataset MedQA    --start 107 --end 214
-[3] python baselines/handoff.py --dataset NEJM_Ext
-
---- the other arms, one terminal each (all resume / start fresh on relaunch) --
-[4] python baselines/hierarchical.py --dataset all
-[5] python dynamics/adjust.py        --dataset all
-[6] python baselines/redundant.py    --dataset all
-[7] python baselines/adversarial.py  --dataset all
-[8] python baselines/solo.py         --dataset all
-
---- generator: MedQA done (214/214); NEJM 88/120. Finish later, it's cheap ----
-    python dynamics/generator.py --dataset all   # skips MedQA instantly, ~30 min for NEJM
-
-If a slot frees up, split hierarchical too (it's the 2nd-slowest arm):
-    python baselines/hierarchical.py --dataset MedQA --start 0   --end 107
-    python baselines/hierarchical.py --dataset MedQA --start 107 --end 214
-    python baselines/hierarchical.py --dataset NEJM_Ext
-
-clear
-
-===============================================================================
- QUEUE  -  start these as slots free up (when a command above finishes)
-===============================================================================
-[9]  python baselines/redundant.py   --dataset all
-[10] python baselines/adversarial.py --dataset all
-[11] python baselines/solo.py        --dataset all
-
-Keep ~8 running at a time. Longest-first order is already correct: always
-prefer restarting a HANDOFF shard over anything else - it gates the finish.
+Check: baselines/<LOG_SUBDIR>/MedQA_Minimalist_log.json has 2 entries, and
+<LOG_SUBDIR>/token_usage.jsonl is non-empty.
 
 
 ===============================================================================
- DAY MODE  -  scale down, keep the critical path alive
+ PHASE 1 - THE FIVE STATIC BASELINES  (the long pole)
+ --start/--end are PER-DATASET indices (MedQA 0-214, NEJM_Ext 0-120).
+ Never "--dataset all --start N" - the shard range is not the combined grid.
 ===============================================================================
-Ctrl-C the processes you don't want (loses only the current scenario, a few
-minutes). Keep whichever handoff shards fit:
 
-  Chrome open, no game ....... 4 processes  (keep handoff [1][2][3] + one more)
-  Game open, Chrome closed ... 2-3 processes (keep handoff [1][2])
-  Chrome + game .............. 1 process    (keep handoff [1])
+Per-arm serial hours over the full 334-scenario grid, from 1-scenario/arm
+calibration on Flash-Lite at ~1.6-2.0 s/call:
 
-At night, re-run the same commands - they resume automatically.
+    redundant     ~31 hr   (173 calls/scenario)
+    handoff       ~27 hr   (167 calls/scenario)
+    hierarchical  ~26 hr   (171 calls/scenario)
+    solo           ~6 hr   ( 42 calls/scenario)
+    adversarial    ~6 hr   ( 41 calls/scenario)
+    reconfiguration / generate  ~mid (each runs like a baseline)
+    selection family            negligible (~1 or 0 calls/scenario)
 
-NOTE: daytime running only adds ~24 of ~104 process-hours per day. Nights do
-~77% of the work. If daytime running is ever annoying, skip it - costs ~1 day
-total, not a week. Game freely.
+--- the 3 heavy arms, sharded across terminals --------------------------------
+python baselines/redundant.py    --dataset MedQA --start 0   --end 107
+python baselines/redundant.py    --dataset MedQA --start 107 --end 214
+python baselines/redundant.py    --dataset NEJM_Ext
+python baselines/handoff.py      --dataset MedQA --start 0   --end 107
+python baselines/handoff.py      --dataset MedQA --start 107 --end 214
+python baselines/handoff.py      --dataset NEJM_Ext
+python baselines/hierarchical.py --dataset all
+
+--- the light arms, as terminals free up --------------------------------------
+python baselines/solo.py                 --dataset all
+python baselines/adversarial.py          --dataset all
+python orchestration/reconfiguration.py  --dataset all
+python orchestration/generate.py         --dataset all
+
+Strategy: keep every core busy on the heavy arms first, then relaunch each
+terminal on the next queued command. Well balanced this lands ~18-24 hr wall
+clock (one long day, or two ~10 hr overnights).
+
+Or let the work-pool do it (Windows; dispatches, retries, then runs phase 2):
+    powershell -ExecutionPolicy Bypass -File .\run_pool.ps1 -Model flash
+
+Crash-restart wrapper for a single command (Git Bash):
+    bash supervise.sh python baselines/handoff.py --dataset NEJM_Ext
+
+RAM, not CPU, is the limit: runs are latency-bound, but each process loads the
+embedding model. Keep "Available" memory above ~1 GB and drop a terminal if it
+dips. Set sleep = Never; sleeping closes the terminals.
 
 
 ===============================================================================
- SELECTION FAMILY  -  ONLY after ALL 5 baselines are 100% done
- (needs every baseline log present; ~1 hour total, cheap)
+ PHASE 2 - ROUTING FAMILY  -  ONLY after ALL 5 baselines are 100% done
+ These read the baseline logs; running them on partial data yields wrong numbers.
+ ~1 hour total, cheap.
 ===============================================================================
-python dynamics/grid_selection.py   --dataset all
-python dynamics/oracle_selection.py --dataset all
-python dynamics/random_selection.py --dataset all
+python orchestration/dynamic_selection.py --dataset all
+python orchestration/oracle_selection.py  --dataset all
+python orchestration/random_selection.py  --dataset all
 
 
 ===============================================================================
- ANALYSIS  -  after everything finishes
+ PHASE 3 - ANALYSIS
 ===============================================================================
 python baselines/analyze_solo.py
 python baselines/analyze_handoff.py
@@ -100,37 +134,19 @@ python baselines/analyze_hierarchical.py
 python baselines/analyze_redundant.py
 python baselines/analyze_adversarial.py
 
-Summaries also land in  */logs/*_testing_summary.json
+Measured tokens + dollars for the run:
+    python analyze_tokens.py
+  Sums every */<LOG_SUBDIR>/token_usage.jsonl. Override the price for your model:
+    $env:PRICE_IN_PER_M="0.125"; $env:PRICE_OUT_PER_M="0.75"; python analyze_tokens.py
+
+Figures and tables (no model calls) - see README.md.
 
 
 ===============================================================================
- EXPECTED TIMELINE
+ MONITORING
 ===============================================================================
-Total work ~354 process-hours (central) / ~890 (pessimistic).
-At ~104 process-hours per day (8 procs x 10h night + 3 procs x 8h day):
-
-    central ......... ~3.5 - 4 days
-    pessimistic ..... ~9 days
-    nights only ..... ~4.5 days central, ~11 days pessimistic
-
-Estimated cost (o4-mini flex, full suite): ~$260-360 central, ~$400-550 worst.
-
-
-===============================================================================
- MONITORING / TROUBLESHOOTING
-===============================================================================
-* RAM: Task Manager -> Performance -> Memory. Keep "Available" above ~1 GB.
-  If it dips, Ctrl-C a process (resumable, nothing lost but the current case).
-
-* Progress: each log file grows one entry per completed scenario.
-    Get-ChildItem baselines/logs, dynamics/logs -Filter *.json |
+* Progress:
+    Get-ChildItem baselines/$env:LOG_SUBDIR, orchestration/$env:LOG_SUBDIR -Filter *.json |
       Select-Object Name, Length, LastWriteTime
-
-* A crashed terminal is harmless - just re-run its exact command.
-
-* Slow / queued calls: flex tier is deprioritized capacity. If it stalls badly,
-  drop the flex flag in STEP 0 (removes $env:OPENAI_SERVICE_TIER) - roughly
-  doubles cost but removes queueing.
-
-* Want measured timings instead of estimates:  python calibrate_runtime.py
-  (~10 min; Ctrl-C safe, prints a projection from whatever finished)
+* Live cost at any point:  python analyze_tokens.py
+* A crashed terminal is harmless - re-run its exact command (resumable).

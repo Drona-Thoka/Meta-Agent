@@ -1,42 +1,39 @@
-"""Grid-based controller selection (self-contained).
+"""Dynamic Selection: a controller reads each case and picks one baseline architecture.
 
-Same logical idea as selection.py -- a ControllerAgent reads each case and picks ONE
-baseline architecture -- but instead of RUNNING the chosen architecture live, it looks
-the outcome up in a precomputed grid of baseline results.
+The chosen architecture's outcome is read from a precomputed grid of baseline results
+instead of being run live. An architecture's behaviour on a case does not depend on who
+selected it, so the cached result comes from the same distribution a fresh run would
+sample, at no extra inference cost.
 
-Why this is the cheaper (and no less rigorous) design: an architecture's behaviour on a
-case is independent of who selected it, so a cached baseline result is drawn from the same
-distribution a fresh run would sample from -- reusing it introduces no bias, at zero extra
-inference cost.
-
-Dependency: the per-architecture baseline experiments must already have been run, because
-this module reads their logs (baselines/logs/{dataset}_{arch}_log.json). It does NOT run
-any architecture itself, and deliberately does not import the baseline modules (which load
-heavy ML deps on import) -- it only reads their log files.
-
-This file is intentionally self-contained (it copies the controller/scenario logic rather
-than importing selection.py) so importing it stays cheap and offline.
+The baseline experiments must already have been run: this module only reads their logs
+(baselines/logs/{dataset}_{arch}_log.json) and never imports the baseline modules, which
+would pull in the ML dependencies. The controller and scenario classes are copied rather
+than imported for the same reason, so importing this module stays cheap and offline.
 """
 
 import openai, re, random, json, os
 from datetime import datetime
+import threading
+from concurrent.futures import ThreadPoolExecutor
+THREADS = int(os.environ.get("THREADS", "1"))
+_LOG_LOCK = threading.Lock()
+_TOK_LOCK = threading.Lock()
 import argparse
 from dotenv import load_dotenv
 
 load_dotenv()
 
-# --- Constants ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
 BASE_LOG_DIR = os.path.join(SCRIPT_DIR, os.environ.get("LOG_SUBDIR", "logs"))
-# The baselines write their per-scenario logs next to themselves, not in dynamics/logs.
+# Baselines log next to themselves, not under orchestration/.
 BASELINE_LOG_DIR = os.path.join(REPO_ROOT, "baselines", os.environ.get("LOG_SUBDIR", "logs"))
 MODEL_NAME = os.environ.get("MODEL_NAME")
 
 NUM_SCENARIOS = 324   # Minimum 50 scenarios per dataset combo
 
-# Architecture name -> its baseline log filename template. Names match the controller's
-# architecture_descriptions() keys; solo's baseline runs under the "Minimalist" config.
+# Architecture -> baseline log filename. Keys match the controller's
+# architecture_descriptions(); solo's baseline ran under the "Minimalist" config.
 ARCH_LOG_NAMES = {
     "solo": "{dataset}_Minimalist_log.json",
     "handoff": "{dataset}_handoff_log.json",
@@ -47,22 +44,14 @@ ARCH_LOG_NAMES = {
 ARCH_ORDER = ["solo", "handoff", "redundant", "hierarchical", "adversarial"]
 
 
-# --- Utility Functions ---
-# --- Model/provider compat layer ---
-# MODEL_NAME picks the provider: OpenAI models (o*/gpt-*) use OPENAI_API_KEY on the default
-# endpoint, gemini-* uses GEMINI_API_KEY on Google's OpenAI-compatible endpoint, anything
-# else uses the QWEN_* envs (Groq or other OpenAI-compatible hosts).
-# Reasoning models (o1/o3/o4/gpt-5*) reject `temperature` and `max_tokens`: they get
-# `max_completion_tokens` (4x the visible cap, since hidden reasoning shares the budget),
-# reasoning_effort (REASONING_EFFORT env, default low), and optional service_tier
-# (OPENAI_SERVICE_TIER env, e.g. flex for the 50% discount). Verified against o3 2026-07-22.
+# MODEL_NAME picks the provider: o*/gpt-* -> OpenAI, gemini-* -> Google, deepseek* ->
+# DeepSeek, anything else -> the QWEN_* envs. Reasoning models reject temperature and
+# max_tokens and take max_completion_tokens/reasoning_effort instead.
 GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
-# Vertex AI (ADC) path: set GCP_PROJECT (+ optional GCP_LOCATION, default "global") to route
-# gemini-* through Vertex's OpenAI-compatible endpoint so calls bill Google Cloud credits.
-# Auth is Application Default Credentials -- run `gcloud auth application-default login` once;
-# the ~1h access token is refreshed before each call. Leave GCP_PROJECT unset to keep the AI
-# Studio GEMINI_API_KEY path. Requires `pip install google-auth`.
+# Set GCP_PROJECT (+ GCP_LOCATION, default "global") to bill gemini-* calls to Google Cloud
+# instead of the AI Studio key. Auth is ADC: run `gcloud auth application-default login`
+# once; the ~1h token is refreshed before each call.
 _gcp_creds = None
 
 def _use_vertex():
@@ -92,6 +81,8 @@ def _provider(model):
         return "openai"
     if m.startswith(("gemini", "google/gemini")):
         return "gemini"
+    if m.startswith("deepseek"):
+        return "deepseek"
     return "custom"
 
 def _is_reasoning(model):
@@ -105,7 +96,7 @@ def _get_client():
     if _client is None:
         prov = _provider(MODEL_NAME)
         if prov == "openai":
-            # Long timeout + retries: flex-tier calls can be slow and briefly resource-unavailable.
+            # Flex-tier calls can be slow and briefly resource-unavailable.
             _client = openai.OpenAI(api_key=os.environ.get("OPENAI_API_KEY"), timeout=900.0, max_retries=5)
         elif prov == "gemini":
             if _use_vertex():
@@ -114,6 +105,10 @@ def _get_client():
             else:
                 _client = openai.OpenAI(api_key=os.environ.get("GEMINI_API_KEY"), base_url=GEMINI_OPENAI_BASE,
                                         timeout=300.0, max_retries=5)
+        elif prov == "deepseek":
+            # V4/R1 return chain-of-thought in reasoning_content; the answer is in .content.
+            _client = openai.OpenAI(api_key=os.environ.get("DEEPSEAK_API_KEY"),
+                                    base_url="https://api.deepseek.com", timeout=600.0, max_retries=5)
         else:
             _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
                                     base_url=os.environ.get("QWEN_BASE_URL"))
@@ -126,9 +121,15 @@ def _log_token_usage(response):
         rec = {"ts": datetime.now().isoformat(), "model": MODEL_NAME,
                "prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens,
                "total_tokens": u.total_tokens}
+        cached = getattr(getattr(u, "prompt_tokens_details", None), "cached_tokens", None)
+        if cached is None:
+            cached = getattr(u, "prompt_cache_hit_tokens", None)
+        if cached is not None:
+            rec["cached_tokens"] = cached
         os.makedirs(BASE_LOG_DIR, exist_ok=True)
-        with open(os.path.join(BASE_LOG_DIR, "token_usage.jsonl"), "a") as f:
-            f.write(json.dumps(rec) + "\n")
+        with _TOK_LOCK:
+            with open(os.path.join(BASE_LOG_DIR, "token_usage.jsonl"), "a") as f:
+                f.write(json.dumps(rec) + "\n")
     except Exception:
         pass  # never let accounting break a run
 
@@ -143,23 +144,35 @@ def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
 
     kwargs = {"model": MODEL_NAME, "messages": messages}
     if _is_reasoning(MODEL_NAME):
-        # Generous reasoning budget: hidden reasoning shares the completion cap, so a 4x cap
-        # starved big-history calls into empty replies on o4-mini. Billed only for tokens
-        # actually generated, so a high ceiling is ~free but prevents empty responses.
+        # Hidden reasoning shares the completion cap: at 4x, big-history calls came back
+        # empty on o4-mini. Only generated tokens are billed, so the high ceiling is cheap.
         kwargs["max_completion_tokens"] = max(1500, max_tokens * 8)
         kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
         if os.environ.get("OPENAI_SERVICE_TIER"):
             kwargs["service_tier"] = os.environ["OPENAI_SERVICE_TIER"]
     else:
-        kwargs["max_tokens"] = max_tokens
+        # DeepSeek counts reasoning + answer against max_tokens, so a low cap truncates the
+        # answer once the chain-of-thought runs long.
+        kwargs["max_tokens"] = max(8000, max_tokens) if _provider(MODEL_NAME) == "deepseek" else max_tokens
         kwargs["temperature"] = temperature
         if _provider(MODEL_NAME) == "gemini":
-            # Cap Gemini thinking spend; env-overridable (e.g. REASONING_EFFORT=none).
+            # Caps Gemini thinking spend; REASONING_EFFORT=none disables it.
             kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
 
     if _provider(MODEL_NAME) == "gemini" and _use_vertex():
         client.api_key = _vertex_token()  # refresh ~1h-expiry ADC token before each call
-    response = client.chat.completions.create(**kwargs)
+    import time as _time
+    for _rl_attempt in range(12):
+        try:
+            if _provider(MODEL_NAME) == "gemini" and _use_vertex():
+                client.api_key = _vertex_token()  # refresh ADC token before each (re)try
+            response = client.chat.completions.create(**kwargs)
+            break
+        except openai.RateLimitError:
+            if _rl_attempt == 11:
+                raise  # exhausted backoff; let the scenario error/skip
+            _time.sleep(min(8 * (2 ** _rl_attempt), 120))  # 8s..120s backoff on 429
+
     _log_token_usage(response)
     answer = (response.choices[0].message.content or "").strip()
     return re.sub(r"\s+", " ", answer)
@@ -171,29 +184,29 @@ def log_scenario_data(data, log_file):
     if isinstance(data.get("timestamp"), datetime):
         data["timestamp"] = data["timestamp"].isoformat()
 
-    last_err = None
-    for _attempt in range(12):
-        try:
-            existing_data = []
-            if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
-                with open(log_file, 'r') as f:
-                    existing_data = json.load(f)
-                if not isinstance(existing_data, list):
-                    existing_data = []
-            existing_data.append(data)
-            tmp = log_file + ".tmp"
-            with open(tmp, 'w') as f:
-                json.dump(existing_data, f, indent=2)
-            os.replace(tmp, log_file)
-            return
-        except PermissionError as e:
-            last_err = e
-            _time.sleep(1.0 + _attempt)
-    raise last_err
+    with _LOG_LOCK:
+        last_err = None
+        for _attempt in range(12):
+            try:
+                existing_data = []
+                if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
+                    with open(log_file, 'r') as f:
+                        existing_data = json.load(f)
+                    if not isinstance(existing_data, list):
+                        existing_data = []
+                existing_data.append(data)
+                tmp = log_file + ".tmp"
+                with open(tmp, 'w') as f:
+                    json.dump(existing_data, f, indent=2)
+                os.replace(tmp, log_file)
+                return
+            except PermissionError as e:
+                last_err = e
+                _time.sleep(1.0 + _attempt)
+        raise last_err
 
 
 def get_completed_scenarios(log_file):
-    """Get list of scenario IDs that have already been completed"""
     if not os.path.exists(log_file) or os.path.getsize(log_file) == 0:
         return []
 
@@ -205,14 +218,12 @@ def get_completed_scenarios(log_file):
             return []
 
 
-# --- Base Scenario Class ---
 class BaseScenario:
     def __init__(self, scenario_dict):
         self.scenario_dict = scenario_dict
         self._init_data()
 
     def _init_data(self):
-        # To be implemented by subclasses
         pass
 
     def patient_information(self):
@@ -228,7 +239,6 @@ class BaseScenario:
         return str(self.diagnosis)
 
 
-# --- Concrete Scenario Classes ---
 class ScenarioMedQA(BaseScenario):
     def _init_data(self):
         self.tests = self.scenario_dict["OSCE_Examination"]["Test_Results"]
@@ -252,14 +262,12 @@ class ScenarioNEJM(BaseScenario):
         self.exam_info = self.physical_exams
 
     def get_available_tests(self):
-        # Use LLM to extract test names
         prompt = f"Extract the list of medical tests mentioned in the following text:\n\n{self.physical_exams}\n\nRespond with a comma-separated list of test names."
         system_prompt = "You are a medical assistant. Extract test names from the provided text."
         response = query_model(prompt, system_prompt)
         return [test.strip() for test in response.split(",") if test.strip()]
 
 
-# --- Scenario Loader ---
 class ScenarioLoader:
     def __init__(self, dataset):
         self.dataset = dataset
@@ -278,7 +286,7 @@ class ScenarioLoader:
     def _load_scenarios(self):
         scenario_class, filename = self.scenario_map[self.dataset]
         if not os.path.exists(filename):
-            # Dataset files live at the repo root; fall back there when run from elsewhere
+            # Dataset files live at the repo root; fall back there when run from elsewhere.
             filename = os.path.join(REPO_ROOT, filename)
 
         with open(filename, "r") as f:
@@ -297,7 +305,6 @@ class ScenarioLoader:
             return None
 
 
-# --- Agent Classes ---
 class Agent:
     def __init__(self, scenario=None):
         self.scenario = scenario
@@ -309,26 +316,23 @@ class Agent:
         self._init_data()
 
     def _init_data(self):
-        # To be implemented by subclasses
         pass
 
     def add_hist(self, hist_str):
         self.agent_hist += hist_str + "\n\n"
 
     def system_prompt(self):
-        # To be implemented by subclasses
         return ""
 
 
-# --- Controller Agent class ---
-# This agent gets case metadata, a descriptions of each archiecture in baslines, and qualitative advantages and disadvantages of each
+# Sees case metadata plus a description of each architecture with its trade-offs.
 class ControllerAgent(Agent):
     """Meta-level router that selects which baseline architecture should handle a case.
 
-    It reads the case presentation (deliberately not the ground-truth diagnosis),
-    weighs it against a catalogue of the available architectures and their documented
-    trade-offs, and returns the single architecture name it judges most likely to
-    reach a correct diagnosis. The architecture names match the files in baselines/.
+    It reads the case presentation, not the ground-truth diagnosis, weighs it against a
+    catalogue of the available architectures and their trade-offs, and returns the one
+    architecture it judges most likely to reach a correct diagnosis. The architecture
+    names match the files in baselines/.
     """
 
     def __init__(self, scenario=None):
@@ -338,14 +342,13 @@ class ControllerAgent(Agent):
         super().__init__(scenario)
 
     def _init_data(self):
-        # Case metadata is pulled lazily from the scenario; nothing to precompute.
         pass
 
     def case_metadata(self):
         """Extract the case metadata the controller is allowed to see.
 
-        Reuses the scenario's existing accessors and deliberately omits
-        diagnosis_information() so the ground-truth answer never leaks to the router."""
+        Reuses the scenario's existing accessors and omits diagnosis_information(),
+        so the ground-truth answer cannot leak to the router."""
         return (
             f"Objective for doctor: {self.scenario.examiner_information()}\n"
             f"Patient presentation: {self.scenario.patient_information()}"
@@ -445,9 +448,9 @@ class ControllerAgent(Agent):
         return valid[0], False
 
 
-# --- Grid loading ---
-def get_grid_log_file(dataset):
-    """Per-dataset output log for the grid-selection run (in dynamics/logs)."""
+def get_dynamic_log_file(dataset):
+    """Per-dataset output log for this run. The `grid_selection` basename is retained so the
+    three completed model runs stay readable; see README for the name mapping."""
     os.makedirs(BASE_LOG_DIR, exist_ok=True)
     return os.path.join(BASE_LOG_DIR, f"{dataset}_grid_selection_log.json")
 
@@ -456,8 +459,8 @@ def load_grid(dataset):
     """Load every architecture's baseline log into grid[arch][scenario_id] = entry.
 
     Returns (grid, common_ids):
-      grid       -- {arch: {scenario_id: log_entry}}
-      common_ids -- sorted scenario_ids present for ALL architectures, so whichever
+      grid        {arch: {scenario_id: log_entry}}
+      common_ids  sorted scenario_ids present for every architecture, so whichever
                     architecture the controller picks has a cached result to look up.
 
     Raises ValueError naming the missing baselines if any architecture log is absent --
@@ -501,11 +504,11 @@ def _is_correct(entry):
 
 
 # --- Single case: controller picks, grid supplies the outcome ---
-def run_grid_selection_scenario(scenario, scenario_idx, grid):
-    """Route ONE case through the controller, then read the outcome from the grid.
+def run_dynamic_selection_scenario(scenario, scenario_idx, grid):
+    """Route one case through the controller, then read the outcome from the grid.
 
-    Returns (run_log, is_correct). The controller picks an architecture and we look up
-    that architecture's cached result for this case."""
+    Returns (run_log, is_correct): the controller picks an architecture, and that
+    architecture's cached result for this case is looked up."""
     controller = ControllerAgent(scenario=scenario)
     choice = controller.inference_controller()
 
@@ -515,8 +518,8 @@ def run_grid_selection_scenario(scenario, scenario_idx, grid):
         "scenario_id": scenario_idx,
         "timestamp": datetime.now().isoformat(),
         "selected_architecture": choice,
-        # routing_fallback flags an unparseable controller reply that defaulted to solo,
-        # so it doesn't masquerade as a genuine solo choice.
+        # Flags an unparseable controller reply that defaulted to solo,
+        # so it is not counted as a genuine solo choice.
         "routing_fallback": not controller.last_parsed,
         "controller_response": controller.last_raw_response,
         "is_correct": is_correct,
@@ -524,32 +527,42 @@ def run_grid_selection_scenario(scenario, scenario_idx, grid):
     return run_log, is_correct
 
 
-# --- Experiment driver ---
-def run_grid_selection_experiment(dataset, max_scenarios=NUM_SCENARIOS):
+def run_dynamic_selection_experiment(dataset, max_scenarios=NUM_SCENARIOS):
     """Resumable loop: for each complete-grid case, the controller picks and we look up.
 
-    Logs one entry per case to dynamics/logs/{dataset}_grid_selection_log.json. Returns
+    Logs one entry per case to orchestration/logs/{dataset}_grid_selection_log.json. Returns
     True if at least one case for this dataset has been completed (across sessions)."""
     grid, common_ids = load_grid(dataset)
     scenario_loader = ScenarioLoader(dataset=dataset)
 
-    log_file = get_grid_log_file(dataset)
+    log_file = get_dynamic_log_file(dataset)
     completed_scenario_ids = get_completed_scenarios(log_file)
 
     total_simulated_current_session = 0
     eligible_ids = [sid for sid in common_ids if sid < max_scenarios]
 
-    for scenario_idx in eligible_ids:
-        if scenario_idx in completed_scenario_ids:
-            continue
-
+    _todo = [i for i in eligible_ids if i not in completed_scenario_ids]
+    _cnt = {"sim": 0}
+    _cl = threading.Lock()
+    def _work(scenario_idx):
         scenario = scenario_loader.get_scenario(id=scenario_idx)
         if scenario is None:
-            continue
-
-        run_log, _ = run_grid_selection_scenario(scenario, scenario_idx, grid)
+            return
+        run_log, _ = run_dynamic_selection_scenario(scenario, scenario_idx, grid)
         log_scenario_data(run_log, log_file)
-        total_simulated_current_session += 1
+        with _cl:
+            _cnt["sim"] += 1
+    if THREADS > 1:
+        try:
+            _get_client()
+        except Exception:
+            pass
+        with ThreadPoolExecutor(max_workers=THREADS) as _ex:
+            list(_ex.map(_work, _todo))
+    else:
+        for _i in _todo:
+            _work(_i)
+    total_simulated_current_session = _cnt["sim"]
 
     final_completed_count = len(completed_scenario_ids) + total_simulated_current_session
     return final_completed_count > 0
@@ -564,7 +577,7 @@ def _summarize(results):
     controller_correct = sum(1 for e in results if e.get("is_correct"))
     fallbacks = sum(1 for e in results if e.get("routing_fallback"))
 
-    # Distribution of what the controller actually picked.
+    # What the controller actually picked.
     choice_dist = {arch: 0 for arch in ARCH_ORDER}
     for e in results:
         c = e.get("selected_architecture")
@@ -601,14 +614,14 @@ def main():
     for dataset in datasets_to_test:
         completed = False
         try:
-            completed = run_grid_selection_experiment(dataset, args.scenarios)
+            completed = run_dynamic_selection_experiment(dataset, args.scenarios)
         except Exception:
             import traceback
             traceback.print_exc()
             # Continue with the next dataset even if this one fails (e.g. missing logs).
 
         combination_key = f"{dataset}_grid_selection"
-        log_file = get_grid_log_file(dataset)
+        log_file = get_dynamic_log_file(dataset)
 
         if os.path.exists(log_file):
             with open(log_file, 'r') as f:

@@ -1,13 +1,17 @@
 import openai, re, random, json, os, hashlib
 from datetime import datetime
+import threading
+from concurrent.futures import ThreadPoolExecutor
+THREADS = int(os.environ.get("THREADS", "1"))
+_LOG_LOCK = threading.Lock()
+_TOK_LOCK = threading.Lock()
 import argparse
 from dotenv import load_dotenv
 import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# Import the baseline MODULES (not just their runners): Dynamic-Alteration tunes some
-# parameters that each baseline reads from its own module globals, so we need the module
-# objects to set those globals before dispatching.
+# The modules, not just their runners: reconfiguration tunes parameters the baselines read
+# from their own module globals, so it needs the module objects to set them before dispatch.
 import baselines.solo as solo_mod
 import baselines.handoff as handoff_mod
 import baselines.redundant as redundant_mod
@@ -16,19 +20,14 @@ import baselines.adversarial as adversarial_mod
 
 load_dotenv()
 
-# --- Constants ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_LOG_DIR = os.path.join(SCRIPT_DIR, os.environ.get("LOG_SUBDIR", "logs"))
 MODEL_NAME = os.environ.get("MODEL_NAME")
 
-# --- Simulation Configuration Constants + Metrics---
 NUM_SCENARIOS = 324   # Minimum 50 scenarios per dataset combo
 
-# --- scenario sharding -------------------------------------------------------
-# --start/--end split ONE architecture across parallel processes. Each process
-# takes a disjoint slice of scenario indices, so they never collide; the normal
-# resume logic (skip already-logged IDs) is unaffected. Indices are 0-based and
-# --end is exclusive, matching Python slicing.
+# --start/--end give each parallel process a disjoint slice of scenario indices,
+# 0-based and end-exclusive. Resume (skipping already-logged ids) still applies.
 SHARD_START = 0
 SHARD_END = None
 
@@ -36,12 +35,11 @@ def _shard_range(n):
     start = max(0, SHARD_START)
     end = n if SHARD_END is None else min(n, SHARD_END)
     return range(start, end)
-# -----------------------------------------------------------------------------
 
 
 debugg_log = {}
 
-# --- Dynamic-Alteration parameter space ---
+# Parameter space the controller may tune.
 # Per architecture: param -> (type, default, min, max). The controller picks values within
 # these ranges per case; every value is type-coerced and clamped before use. Knobs in
 # ARG_KNOBS are passed to the runner; the rest are baseline module globals that must be set
@@ -79,26 +77,18 @@ ARCH_RUNNER_ATTR = {
 }
 
 
-# --- Utility Functions ---
 def debug_log(log):
     with open(os.path.join(BASE_LOG_DIR, "debug.json"), "w") as f:
         json.dump(log, f, indent=2)
 
-# --- Model/provider compat layer ---
-# MODEL_NAME picks the provider: OpenAI models (o*/gpt-*) use OPENAI_API_KEY on the default
-# endpoint, gemini-* uses GEMINI_API_KEY on Google's OpenAI-compatible endpoint, anything
-# else uses the QWEN_* envs (Groq or other OpenAI-compatible hosts).
-# Reasoning models (o1/o3/o4/gpt-5*) reject `temperature` and `max_tokens`: they get
-# `max_completion_tokens` (4x the visible cap, since hidden reasoning shares the budget),
-# reasoning_effort (REASONING_EFFORT env, default low), and optional service_tier
-# (OPENAI_SERVICE_TIER env, e.g. flex for the 50% discount). Verified against o3 2026-07-22.
+# MODEL_NAME picks the provider: o*/gpt-* -> OpenAI, gemini-* -> Google, deepseek* ->
+# DeepSeek, anything else -> the QWEN_* envs. Reasoning models reject temperature and
+# max_tokens and take max_completion_tokens/reasoning_effort instead.
 GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
-# Vertex AI (ADC) path: set GCP_PROJECT (+ optional GCP_LOCATION, default "global") to route
-# gemini-* through Vertex's OpenAI-compatible endpoint so calls bill Google Cloud credits.
-# Auth is Application Default Credentials -- run `gcloud auth application-default login` once;
-# the ~1h access token is refreshed before each call. Leave GCP_PROJECT unset to keep the AI
-# Studio GEMINI_API_KEY path. Requires `pip install google-auth`.
+# Set GCP_PROJECT (+ GCP_LOCATION, default "global") to bill gemini-* calls to Google Cloud
+# instead of the AI Studio key. Auth is ADC: run `gcloud auth application-default login`
+# once; the ~1h token is refreshed before each call.
 _gcp_creds = None
 
 def _use_vertex():
@@ -128,6 +118,8 @@ def _provider(model):
         return "openai"
     if m.startswith(("gemini", "google/gemini")):
         return "gemini"
+    if m.startswith("deepseek"):
+        return "deepseek"
     return "custom"
 
 def _is_reasoning(model):
@@ -141,7 +133,7 @@ def _get_client():
     if _client is None:
         prov = _provider(MODEL_NAME)
         if prov == "openai":
-            # Long timeout + retries: flex-tier calls can be slow and briefly resource-unavailable.
+            # Flex-tier calls can be slow and briefly resource-unavailable.
             _client = openai.OpenAI(api_key=os.environ.get("OPENAI_API_KEY"), timeout=900.0, max_retries=5)
         elif prov == "gemini":
             if _use_vertex():
@@ -150,6 +142,10 @@ def _get_client():
             else:
                 _client = openai.OpenAI(api_key=os.environ.get("GEMINI_API_KEY"), base_url=GEMINI_OPENAI_BASE,
                                         timeout=300.0, max_retries=5)
+        elif prov == "deepseek":
+            # V4/R1 return chain-of-thought in reasoning_content; the answer is in .content.
+            _client = openai.OpenAI(api_key=os.environ.get("DEEPSEAK_API_KEY"),
+                                    base_url="https://api.deepseek.com", timeout=600.0, max_retries=5)
         else:
             _client = openai.OpenAI(api_key=os.environ.get("QWEN_API_KEY"),
                                     base_url=os.environ.get("QWEN_BASE_URL"))
@@ -162,9 +158,15 @@ def _log_token_usage(response):
         rec = {"ts": datetime.now().isoformat(), "model": MODEL_NAME,
                "prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens,
                "total_tokens": u.total_tokens}
+        cached = getattr(getattr(u, "prompt_tokens_details", None), "cached_tokens", None)
+        if cached is None:
+            cached = getattr(u, "prompt_cache_hit_tokens", None)
+        if cached is not None:
+            rec["cached_tokens"] = cached
         os.makedirs(BASE_LOG_DIR, exist_ok=True)
-        with open(os.path.join(BASE_LOG_DIR, "token_usage.jsonl"), "a") as f:
-            f.write(json.dumps(rec) + "\n")
+        with _TOK_LOCK:
+            with open(os.path.join(BASE_LOG_DIR, "token_usage.jsonl"), "a") as f:
+                f.write(json.dumps(rec) + "\n")
     except Exception:
         pass  # never let accounting break a run
 
@@ -179,51 +181,61 @@ def query_model(prompt, system_prompt, max_tokens=200, temperature=0.05):
 
     kwargs = {"model": MODEL_NAME, "messages": messages}
     if _is_reasoning(MODEL_NAME):
-        # Generous reasoning budget: hidden reasoning shares the completion cap, so a 4x cap
-        # starved big-history calls into empty replies on o4-mini. Billed only for tokens
-        # actually generated, so a high ceiling is ~free but prevents empty responses.
+        # Hidden reasoning shares the completion cap: at 4x, big-history calls came back
+        # empty on o4-mini. Only generated tokens are billed, so the high ceiling is cheap.
         kwargs["max_completion_tokens"] = max(1500, max_tokens * 8)
         kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
         if os.environ.get("OPENAI_SERVICE_TIER"):
             kwargs["service_tier"] = os.environ["OPENAI_SERVICE_TIER"]
     else:
-        kwargs["max_tokens"] = max_tokens
+        # DeepSeek counts reasoning + answer against max_tokens, so a low cap truncates the
+        # answer once the chain-of-thought runs long.
+        kwargs["max_tokens"] = max(8000, max_tokens) if _provider(MODEL_NAME) == "deepseek" else max_tokens
         kwargs["temperature"] = temperature
         if _provider(MODEL_NAME) == "gemini":
-            # Cap Gemini thinking spend; env-overridable (e.g. REASONING_EFFORT=none).
+            # Caps Gemini thinking spend; REASONING_EFFORT=none disables it.
             kwargs["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
 
     if _provider(MODEL_NAME) == "gemini" and _use_vertex():
         client.api_key = _vertex_token()  # refresh ~1h-expiry ADC token before each call
-    response = client.chat.completions.create(**kwargs)
+    import time as _time
+    for _rl_attempt in range(12):
+        try:
+            if _provider(MODEL_NAME) == "gemini" and _use_vertex():
+                client.api_key = _vertex_token()  # refresh ADC token before each (re)try
+            response = client.chat.completions.create(**kwargs)
+            break
+        except openai.RateLimitError:
+            if _rl_attempt == 11:
+                raise  # exhausted backoff; let the scenario error/skip
+            _time.sleep(min(8 * (2 ** _rl_attempt), 120))  # 8s..120s backoff on 429
+
     _log_token_usage(response)
     answer = (response.choices[0].message.content or "").strip()
     return re.sub(r"\s+", " ", answer)
 
 def get_log_file(dataset, config_name = ""):
-    """Create a log file name based on dataset"""
     os.makedirs(BASE_LOG_DIR, exist_ok=True)
     return os.path.join(BASE_LOG_DIR, f"{dataset}_adjust_log.json")
 
 def log_scenario_data(data, log_file):
     """Log data to a specific log file"""
-    # Ensure datetime is serializable
     if isinstance(data.get("timestamp"), datetime):
         data["timestamp"] = data["timestamp"].isoformat()
 
-    existing_data = []
-    if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
-        with open(log_file, 'r') as f:
-            existing_data = json.load(f)
-            if not isinstance(existing_data, list):
-                existing_data = []
+    with _LOG_LOCK:
+        existing_data = []
+        if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
+            with open(log_file, 'r') as f:
+                existing_data = json.load(f)
+                if not isinstance(existing_data, list):
+                    existing_data = []
 
-    existing_data.append(data)
-    with open(log_file, 'w') as f:
-        json.dump(existing_data, f, indent=2)
+        existing_data.append(data)
+        with open(log_file, 'w') as f:
+            json.dump(existing_data, f, indent=2)
 
 def get_completed_scenarios(log_file):
-    """Get list of scenario IDs that have already been completed"""
     if not os.path.exists(log_file) or os.path.getsize(log_file) == 0:
         return []
 
@@ -232,12 +244,11 @@ def get_completed_scenarios(log_file):
             data = json.load(f)
             return [entry.get("scenario_id") for entry in data if entry.get("scenario_id") is not None]
         except json.JSONDecodeError:
-            #print(f"Warning: Could not parse log file {log_file}. Starting from scratch.")
             return []
 
 # --- NEJM test-list disk cache ---
 # Test-name extraction is an LLM call over static scenario text; cache it on disk (shared
-# with the baselines' cache) so the same extraction is never paid twice. adjust.py passes
+# with the baselines' cache) so the same extraction is never paid twice. reconfiguration.py passes
 # its own scenario objects into the baseline runners, so this copy is the one they call.
 NEJM_TESTS_CACHE = os.path.join(os.path.dirname(SCRIPT_DIR), "cache", "nejm_tests.json")
 
@@ -257,14 +268,12 @@ def _nejm_tests_cache_store(key, tests):
     with open(NEJM_TESTS_CACHE, "w") as f:
         json.dump(cache, f, indent=2)
 
-# --- Base Scenario Class ---
 class BaseScenario:
     def __init__(self, scenario_dict):
         self.scenario_dict = scenario_dict
         self._init_data()
 
     def _init_data(self):
-        # To be implemented by subclasses
         pass
 
     def patient_information(self):
@@ -279,7 +288,6 @@ class BaseScenario:
     def diagnosis_information(self):
         return str(self.diagnosis)
 
-# --- Concrete Scenario Classes ---
 class ScenarioMedQA(BaseScenario):
     def _init_data(self):
         self.tests = self.scenario_dict["OSCE_Examination"]["Test_Results"]
@@ -302,7 +310,6 @@ class ScenarioNEJM(BaseScenario):
         self.exam_info = self.physical_exams
 
     def get_available_tests(self):
-        # Use LLM to extract test names (disk-cached: the source text is static)
         key = hashlib.md5(str(self.physical_exams).encode()).hexdigest()
         cached = _nejm_tests_cache_load().get(key)
         if cached is not None:
@@ -314,7 +321,6 @@ class ScenarioNEJM(BaseScenario):
         _nejm_tests_cache_store(key, tests)
         return tests
 
-# --- Scenario Loader ---
 class ScenarioLoader:
     def __init__(self, dataset):
         self.dataset = dataset
@@ -333,7 +339,7 @@ class ScenarioLoader:
     def _load_scenarios(self):
         scenario_class, filename = self.scenario_map[self.dataset]
         if not os.path.exists(filename):
-            # Dataset files live at the repo root; fall back there when run from elsewhere
+            # Dataset files live at the repo root; fall back there when run from elsewhere.
             filename = os.path.join(os.path.dirname(SCRIPT_DIR), filename)
 
         with open(filename, "r") as f:
@@ -349,10 +355,8 @@ class ScenarioLoader:
         if 0 <= id < self.num_scenarios:
             return self.scenarios[id]
         else:
-            #print(f"Warning: Scenario ID {id} out of range (0-{self.num_scenarios-1}). Returning None.")
             return None
 
-# --- Agent Classes ---
 class Agent:
     def __init__(self, scenario=None):
         self.scenario = scenario
@@ -364,26 +368,22 @@ class Agent:
         self._init_data()
 
     def _init_data(self):
-        # To be implemented by subclasses
         pass
 
     def add_hist(self, hist_str):
         self.agent_hist += hist_str + "\n\n"
 
     def system_prompt(self):
-        # To be implemented by subclasses
         return ""
 
-# --- Controller Agent class ---
-# This agent gets case metadata, a descriptions of each archiecture in baslines, and qualitative advantages and disadvantages of each
+# Sees case metadata plus a description of each architecture with its trade-offs.
 class ControllerAgent(Agent):
     """Meta-level router that selects which baseline architecture should handle a case
-    AND tunes that architecture's hyperparameters for it (Dynamic-Alteration).
+    and tunes that architecture's hyperparameters for it.
 
-    It reads the case presentation (deliberately not the ground-truth diagnosis),
-    weighs it against a catalogue of the available architectures and their documented
-    trade-offs, and returns the architecture name plus per-case parameter values it
-    judges most likely to reach a correct diagnosis. Names match the files in baselines/.
+    It reads the case presentation, not the ground-truth diagnosis, weighs it against a
+    catalogue of the available architectures and their trade-offs, and returns an
+    architecture name plus per-case parameter values. Names match the files in baselines/.
     """
 
     def __init__(self, scenario=None):
@@ -394,14 +394,13 @@ class ControllerAgent(Agent):
         super().__init__(scenario)
 
     def _init_data(self):
-        # Case metadata is pulled lazily from the scenario; nothing to precompute.
         pass
 
     def case_metadata(self):
         """Extract the case metadata the controller is allowed to see.
 
-        Reuses the scenario's existing accessors and deliberately omits
-        diagnosis_information() so the ground-truth answer never leaks to the router."""
+        Reuses the scenario's existing accessors and omits diagnosis_information(),
+        so the ground-truth answer cannot leak to the router."""
         return (
             f"Objective for doctor: {self.scenario.examiner_information()}\n"
             f"Patient presentation: {self.scenario.patient_information()}"
@@ -542,11 +541,11 @@ class ControllerAgent(Agent):
 def _redundant_temp_list(num_doctors):
     """Build TEMP_LIST for a tuned doctor count.
 
-    redundant spins up one doctor per entry in TEMP_LIST, so changing NUM_DOCTORS only takes
-    effect if TEMP_LIST is recomputed too (it is frozen at import). Sampling-only diversity
-    (decision 2026-07-22): every doctor runs at temperature 1.0 -- reasoning models (e.g. o3)
-    force temperature 1, so all tiers use identical-temperature doctors that diverge through
-    sampling alone, keeping redundant's mechanism comparable across models."""
+    redundant spins up one doctor per entry in TEMP_LIST, which is frozen at import, so
+    changing NUM_DOCTORS only takes effect if TEMP_LIST is recomputed too. Every doctor runs
+    at temperature 1.0: reasoning models force temperature 1, so all tiers use
+    identical-temperature doctors that diverge by sampling alone, which keeps redundant's
+    mechanism comparable across models."""
     return [1.0] * max(1, num_doctors)
 
 
@@ -555,11 +554,11 @@ def _run_chosen(choice, params, scenario, dataset, scenario_idx):
 
     Argument knobs (total_inferences, max_consultation_turns) are passed to the runner; the
     rest are set on the baseline module as globals before the call and restored after, since
-    each runner reads its own module's globals. Set + restore leaves the baseline modules
-    pristine and keeps each case isolated ACROSS PROCESSES and for SEQUENTIAL in-process runs.
-    It is NOT thread-safe: the baseline modules are shared objects, so running scenarios
-    concurrently on threads within one interpreter would let cases clobber each other's globals
-    (and each other's restores). Parallelize across processes, not threads."""
+    each runner reads its own module's globals. Setting and restoring leaves the baseline
+    modules unchanged and keeps cases isolated across processes and for sequential in-process
+    runs. It is not thread-safe: the baseline modules are shared objects, so scenarios run
+    concurrently on threads in one interpreter would clobber each other's globals and
+    restores. Parallelize across processes, not threads."""
     total_inferences = params["total_inferences"]
 
     # solo has a different signature and no tunable globals.
@@ -589,7 +588,7 @@ def _run_chosen(choice, params, scenario, dataset, scenario_idx):
 
 
 def run_adjust_scenario(scenario, dataset, scenario_idx):
-    """Dynamic-Alteration single scenario.
+    """Reconfiguration, single scenario.
 
     The ControllerAgent picks one architecture AND tunes its parameters for this case; we run
     that architecture live with those parameters and return its (run_log, is_correct),
@@ -621,32 +620,39 @@ def run_adjust_experiment(dataset, max_scenarios=NUM_SCENARIOS):
     completed_scenario_ids = get_completed_scenarios(log_file)
     total_simulated = 0
 
-    for scenario_idx in _shard_range(min(NUM_SCENARIOS, max_scenarios)):
-        if scenario_idx in completed_scenario_ids:
-            continue
-
+    _todo = [i for i in _shard_range(min(NUM_SCENARIOS, max_scenarios)) if i not in completed_scenario_ids]
+    _cnt = {"sim": 0}
+    _cl = threading.Lock()
+    def _work(scenario_idx):
         scenario = scenario_loader.get_scenario(id=scenario_idx)
         if scenario is None:
-            continue
-
-        # Isolate per-scenario failures: a single bad case (controller/API error, a runner
-        # blow-up) is logged and skipped so the rest of the dataset still runs, rather than
-        # aborting the whole batch. Re-run resumes cleanly since nothing was logged for it.
+            return
         try:
             run_log, _ = run_adjust_scenario(scenario, dataset, scenario_idx)
         except Exception:
             import traceback
-            debugg_log[f"{dataset}_scenario_{scenario_idx}_error"] = traceback.format_exc()
-            continue
-
+            with _LOG_LOCK:
+                debugg_log[f"{dataset}_scenario_{scenario_idx}_error"] = traceback.format_exc()
+            return
         log_scenario_data(run_log, log_file)
-        total_simulated += 1
+        with _cl:
+            _cnt["sim"] += 1
+    if THREADS > 1:
+        try:
+            _get_client()
+        except Exception:
+            pass
+        with ThreadPoolExecutor(max_workers=THREADS) as _ex:
+            list(_ex.map(_work, _todo))
+    else:
+        for _i in _todo:
+            _work(_i)
+    total_simulated = _cnt["sim"]
 
     return (len(completed_scenario_ids) + total_simulated) > 0
 
 
 def main():
-    # Create argument parser for optional parameters
     parser = argparse.ArgumentParser(description='Run medical diagnosis simulation with bias testing')
     parser.add_argument('--dataset', choices=['MedQA', 'NEJM', 'NEJM_Ext', 'all'], default='all',
                       help='Which dataset to use (default: all)')
@@ -662,13 +668,9 @@ def main():
     global SHARD_START, SHARD_END
     SHARD_START, SHARD_END = args.start, args.end
 
-    # Determine which datasets to test
     datasets_to_test = ['MedQA', 'NEJM_Ext'] if args.dataset == 'all' else [args.dataset]
-    #datasets_to_test = ['MedQA'] if args.dataset == 'all' else [args.dataset]
 
-    #print(f"Base settings: {args.scenarios} scenarios per combination, {TOTAL_INFERENCES} patient interactions, {CONSULTATION_TURNS} consultation turns")
 
-    # Create summary report structures
     summary = {
         "start_time": datetime.now().isoformat(),
         "completed_combinations": 0,
@@ -676,7 +678,6 @@ def main():
         "results_by_combination": {}
     }
 
-    # Run each combination
     for dataset in datasets_to_test:
 
         completed = False
@@ -684,16 +685,9 @@ def main():
             completed = run_adjust_experiment(dataset, args.scenarios)
         except Exception as e:
             import traceback
-            #print(f"Error running {dataset} with dynamic-alteration: {e}")
             traceback.print_exc()
-            # Continue with next combination even if this one fails
 
 
-        #print(f"\n\n{'='*80}")
-        #print(f"TESTING: Dataset={dataset} Config= \"Dynamic-Alteration\"")
-        #print(f"{'='*80}")
-
-        # Update summary
         combination_key = f"{dataset}_adjust"
         log_file = get_log_file(dataset)
 
@@ -714,7 +708,6 @@ def main():
                 summary["completed_combinations"] += 1
 
 
-    # Save summary report
     summary["end_time"] = datetime.now().isoformat()
     summary["total_duration_seconds"] = (datetime.fromisoformat(summary["end_time"]) -
                                         datetime.fromisoformat(summary["start_time"])).total_seconds()
@@ -723,10 +716,6 @@ def main():
         json.dump(summary, f, indent=2)
 
     debug_log(debugg_log)
-    #print("\n\n=== Dynamic-Alteration TESTING COMPLETE ===")
-    #print(f"Completed {summary['completed_combinations']}/{summary['total_combinations']} combinations")
-    #print(f"Total duration: {summary['total_duration_seconds']/3600:.2f} hours")
-    #print(f"Full results saved to {os.path.join(BASE_LOG_DIR, 'adjust_testing_summary.json')}")
 
 
 if __name__ == "__main__":

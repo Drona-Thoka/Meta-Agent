@@ -1,18 +1,12 @@
-"""Random controller selection (self-contained).
+"""Random Selection: the floor ablation of the selection family.
 
-Floor ablation of the selection family: where grid_selection.py routes each case with a
-blind LLM controller and oracle_selection.py routes with a controller that sees the answer,
-this module picks one of the five baseline architectures UNIFORMLY AT RANDOM and looks the
-outcome up in the same precomputed grid of baseline results. Any selector worth running
-must beat this floor; its expected accuracy is the mean of the five architectures'
-accuracies (reported as mean_architecture_accuracy for a sanity check).
+Picks one of the five baseline architectures uniformly at random and reads the outcome
+from the same precomputed grid. Its expected accuracy is the mean of the five
+architectures' accuracies, reported as mean_architecture_accuracy as a sanity check.
 
-Picks are seeded PER SCENARIO -- random.Random(seed + scenario_id) -- so a run is fully
-reproducible and resume-safe: rerunning or resuming yields the identical pick for each case.
-
-Dependency: the per-architecture baseline experiments must already have been run, because
-this module reads their logs (baselines/logs/{dataset}_{arch}_log.json). It makes NO LLM
-calls and needs no scenario content at all -- only the grid's scenario ids.
+Picks are seeded per scenario, random.Random(seed + scenario_id), so resuming or rerunning
+reproduces the same pick for every case. Makes no LLM calls and reads no scenario content,
+only the grid's scenario ids.
 """
 
 import random
@@ -21,18 +15,17 @@ import os
 from datetime import datetime
 import argparse
 
-# --- Constants ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
 BASE_LOG_DIR = os.path.join(SCRIPT_DIR, os.environ.get("LOG_SUBDIR", "logs"))
-# The baselines write their per-scenario logs next to themselves, not in dynamics/logs.
+# Baselines log next to themselves, not under orchestration/.
 BASELINE_LOG_DIR = os.path.join(REPO_ROOT, "baselines", os.environ.get("LOG_SUBDIR", "logs"))
 
 NUM_SCENARIOS = 324   # Minimum 50 scenarios per dataset combo
 DEFAULT_SEED = 0
 
-# Architecture name -> its baseline log filename template. Names match the selection
-# family's architecture keys; solo's baseline runs under the "Minimalist" config.
+# Architecture -> baseline log filename. Keys match the selection
+# family's keys; solo's baseline ran under the "Minimalist" config.
 ARCH_LOG_NAMES = {
     "solo": "{dataset}_Minimalist_log.json",
     "handoff": "{dataset}_handoff_log.json",
@@ -43,7 +36,6 @@ ARCH_LOG_NAMES = {
 ARCH_ORDER = ["solo", "handoff", "redundant", "hierarchical", "adversarial"]
 
 
-# --- Utility Functions ---
 def log_scenario_data(data, log_file):
     """Log data to a specific log file (retries on transient file locks; atomic write)."""
     import time as _time
@@ -84,9 +76,8 @@ def get_completed_scenarios(log_file):
             return []
 
 
-# --- Grid loading ---
 def get_random_log_file(dataset):
-    """Per-dataset output log for the random-selection run (in dynamics/logs)."""
+    """Per-dataset output log for the random-selection run (in orchestration/logs)."""
     os.makedirs(BASE_LOG_DIR, exist_ok=True)
     return os.path.join(BASE_LOG_DIR, f"{dataset}_random_selection_log.json")
 
@@ -95,8 +86,8 @@ def load_grid(dataset):
     """Load every architecture's baseline log into grid[arch][scenario_id] = entry.
 
     Returns (grid, common_ids):
-      grid       -- {arch: {scenario_id: log_entry}}
-      common_ids -- sorted scenario_ids present for ALL architectures, so whichever
+      grid        {arch: {scenario_id: log_entry}}
+      common_ids  sorted scenario_ids present for every architecture, so whichever
                     architecture is drawn has a cached result to look up.
 
     Raises ValueError naming the missing baselines if any architecture log is absent --
@@ -146,11 +137,11 @@ def pick_architecture(scenario_idx, seed=DEFAULT_SEED):
 
 
 def run_random_selection_scenario(scenario_idx, grid, seed=DEFAULT_SEED):
-    """Pick an architecture at random for ONE case, then read the outcome from the grid.
+    """Pick an architecture at random for one case, then read the outcome from the grid.
 
-    Returns (run_log, is_correct). No scenario content is needed -- the pick ignores the
-    case entirely. correct_architectures records which picks WOULD have been right, so the
-    floor's luck is analyzable per case just like the oracle's regret."""
+    Returns (run_log, is_correct). The pick ignores the case, so no scenario content is
+    needed. correct_architectures records which picks would have been right, so the floor
+    can be analyzed per case the same way as the oracle."""
     choice = pick_architecture(scenario_idx, seed)
 
     is_correct = _is_correct(grid[choice][scenario_idx])
@@ -169,11 +160,10 @@ def run_random_selection_scenario(scenario_idx, grid, seed=DEFAULT_SEED):
     return run_log, is_correct
 
 
-# --- Experiment driver ---
 def run_random_selection_experiment(dataset, max_scenarios=NUM_SCENARIOS, seed=DEFAULT_SEED):
     """Resumable loop: for each complete-grid case, draw a random architecture and look up.
 
-    Logs one entry per case to dynamics/logs/{dataset}_random_selection_log.json. Returns
+    Logs one entry per case to orchestration/logs/{dataset}_random_selection_log.json. Returns
     True if at least one case for this dataset has been completed (across sessions)."""
     grid, common_ids = load_grid(dataset)
 
@@ -231,7 +221,7 @@ def _summarize(results):
 
     # Analytic expectation of a uniform pick over these cases: the mean of the five
     # architectures' per-case accuracy, derived from correct_architectures. random_accuracy
-    # should converge to this as scenarios accumulate -- a cheap sanity check.
+    # should converge to this as scenarios accumulate, which is a cheap sanity check.
     mean_arch_acc = (
         sum(len(e.get("correct_architectures") or []) for e in results)
         / (total * len(ARCH_ORDER))

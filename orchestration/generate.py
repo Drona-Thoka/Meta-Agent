@@ -1,28 +1,24 @@
-"""Dynamic-Generation framework.
+"""Generating architecture: a new architecture is designed for each case.
 
-Where dynamics/adjust.py *selects* one of the five hand-written baseline architectures and
-tunes its hyperparameters, this module *invents* a novel architecture for each case. An LLM
-"architect" (GraphGeneratorAgent) reads the case presentation and emits a pipeline of typed
-agent nodes; a deterministic Builder validates and repairs that pipeline against a set of hard
-invariants, compiles it into a real LangGraph StateGraph, and runs it on the scenario.
+Where reconfiguration.py picks one of the five hand-written baselines and tunes it, here an
+LLM architect (GraphGeneratorAgent) reads the case presentation and emits a pipeline of
+typed agent nodes. A deterministic Builder validates and repairs that pipeline, compiles it
+into a LangGraph StateGraph, and runs it on the scenario. What varies between cases is the
+composition: which node types, in what order, how many, and with what loop caps.
 
-The novelty is the composition: which node types, in what order, how many, and with what loop
-caps. Every node is backed by an agent lifted from the baselines (we reuse baselines.adversarial,
-whose DoctorAgent is a superset that supports patient interview, specialist consultation, final
-diagnosis, AND adversarial critique -- so a single doctor instance can drive every node type).
+Every node is driven by an agent from baselines.adversarial, whose DoctorAgent covers
+interview, specialist consultation, final diagnosis and critique, so one doctor class is
+enough for every node type.
 
-Hard invariants the Builder guarantees on every build:
-  * at least one patient node (engages the PatientAgent);
-  * at least one doctor/specialist node -- satisfied by construction, every node drives the doctor;
-  * at least one judge node that terminates the system (the pipeline always ends at a terminal
-    judge; judges may also appear earlier as confidence gates that can end the run early);
-  * heuristic cost <= handoff. Handoff is the most expensive baseline; the Builder estimates the
-    worst-case query_model count of the pipeline and trims loop caps until it fits under that
-    ceiling.
+The Builder guarantees on every build:
+  * at least one patient node;
+  * at least one judge node terminating the pipeline (earlier judges act as confidence
+    gates that can end the run early);
+  * estimated cost at or under handoff, the most expensive baseline, by trimming loop caps
+    and then dropping non-essential nodes.
 
-Isolation note: unlike adjust.py, this module never mutates baseline module globals. Every agent
-is constructed with explicit parameters, so there is no snapshot/restore dance and no shared
-mutable global state between scenarios -- concurrent runs cannot clobber each other's config.
+Unlike reconfiguration.py this module never mutates baseline module globals. Every agent is
+constructed with explicit parameters, so concurrent scenarios cannot clobber each other.
 """
 
 import os
@@ -31,34 +27,34 @@ import sys
 import json
 import argparse
 from datetime import datetime
+import threading
+from concurrent.futures import ThreadPoolExecutor
+THREADS = int(os.environ.get("THREADS", "1"))
+_LOG_LOCK = threading.Lock()
+_TOK_LOCK = threading.Lock()
 from typing import TypedDict, Optional
 
 from dotenv import load_dotenv
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# baselines.adversarial supplies the full agent library and the shared helpers. Its DoctorAgent
-# is the richest of the five (it alone has respond_to_critique in addition to the patient/
-# consultation/final-diagnosis methods), so one doctor class covers every node type we compose.
+# adversarial's DoctorAgent is the only one with respond_to_critique on top of the patient/
+# consultation/final-diagnosis methods, so one doctor class covers every node type.
 import baselines.adversarial as agents_mod
-# handoff is imported only to read its configuration constants for the cost ceiling; handoff is
-# the most expensive baseline and defines the budget a generated graph must not exceed.
+# handoff is imported only for its constants: it is the most expensive baseline, so its cost
+# is the ceiling a generated graph must stay under.
 import baselines.handoff as handoff_mod
 
 from langgraph.graph import StateGraph, START, END
 
 load_dotenv()
 
-# --- Constants ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_LOG_DIR = os.path.join(SCRIPT_DIR, os.environ.get("LOG_SUBDIR", "logs"))
 MODEL_NAME = os.environ.get("MODEL_NAME")
 NUM_SCENARIOS = 324
 
-# --- scenario sharding -------------------------------------------------------
-# --start/--end split ONE architecture across parallel processes. Each process
-# takes a disjoint slice of scenario indices, so they never collide; the normal
-# resume logic (skip already-logged IDs) is unaffected. Indices are 0-based and
-# --end is exclusive, matching Python slicing.
+# --start/--end give each parallel process a disjoint slice of scenario indices,
+# 0-based and end-exclusive. Resume (skipping already-logged ids) still applies.
 SHARD_START = 0
 SHARD_END = None
 
@@ -66,19 +62,16 @@ def _shard_range(n):
     start = max(0, SHARD_START)
     end = n if SHARD_END is None else min(n, SHARD_END)
     return range(start, end)
-# -----------------------------------------------------------------------------
 
 
-# Run-level doctor budget: caps how many questions the doctor may ask across all patient nodes
-# combined (the DoctorAgent enforces this internally and signals exhaustion, which ends a patient
-# loop early regardless of that node's loop_cap).
+# Caps the doctor's questions across all patient nodes combined. The DoctorAgent enforces it
+# and signals exhaustion, which ends a patient loop early regardless of its loop_cap.
 TOTAL_INFERENCES = 20
-# Confidence a mid-pipeline judge (a "gate") must reach to finalize and end the run early.
+# Confidence a mid-pipeline gate judge must reach to finalize early.
 GATE_EPSILON = 0.6
 
 debugg_log = {}
 
-# --- Reused helpers from the baseline library (no reimplementation) ---
 query_model = agents_mod.query_model
 grade_diagnoses = agents_mod.grade_diagnoses
 get_embedding = agents_mod.get_embedding
@@ -92,19 +85,18 @@ K_Values = agents_mod.K_Values
 # Each node type is backed by baseline agents and has a worst-case query_model cost used by the
 # Builder's static estimate: `setup` is paid once (first visit), `per_visit` on every visit.
 # `loopable` types repeat under a conditional edge until their loop_cap (or an early-stop signal).
-# default_cap/max_cap bound the LLM-proposed loop_cap.
+# Bounds on the LLM-proposed loop_cap.
 NODE_TYPES = {
     "patient":    {"loopable": True,  "setup": 0, "per_visit": 2, "default_cap": 8, "max_cap": TOTAL_INFERENCES},
     "specialist": {"loopable": True,  "setup": 2, "per_visit": 2, "default_cap": 5, "max_cap": 20},
     "critic":     {"loopable": True,  "setup": 0, "per_visit": 2, "default_cap": 2, "max_cap": 6},
     "judge":      {"loopable": False, "setup": 0, "per_visit": 1, "default_cap": 1, "max_cap": 1},
 }
-# A terminal judge costs 1 (final diagnosis); a gate judge costs 2 (provisional diagnosis + confidence).
+# A terminal judge costs 1 call; a gate judge costs 2 (provisional diagnosis + confidence).
 JUDGE_TERMINAL_COST = 1
 JUDGE_GATE_COST = 2
 
 
-# --- Logging helpers (mirrors adjust.py) ---
 def debug_log(log):
     os.makedirs(BASE_LOG_DIR, exist_ok=True)
     with open(os.path.join(BASE_LOG_DIR, "generate_debug.json"), "w") as f:
@@ -119,15 +111,16 @@ def get_log_file(dataset):
 def log_scenario_data(data, log_file):
     if isinstance(data.get("timestamp"), datetime):
         data["timestamp"] = data["timestamp"].isoformat()
-    existing_data = []
-    if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
-        with open(log_file, "r") as f:
-            existing_data = json.load(f)
-            if not isinstance(existing_data, list):
-                existing_data = []
-    existing_data.append(data)
-    with open(log_file, "w") as f:
-        json.dump(existing_data, f, indent=2)
+    with _LOG_LOCK:
+        existing_data = []
+        if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
+            with open(log_file, "r") as f:
+                existing_data = json.load(f)
+                if not isinstance(existing_data, list):
+                    existing_data = []
+        existing_data.append(data)
+        with open(log_file, "w") as f:
+            json.dump(existing_data, f, indent=2)
 
 
 def get_completed_scenarios(log_file):
@@ -141,7 +134,6 @@ def get_completed_scenarios(log_file):
             return []
 
 
-# --- Cost model ---
 def handoff_ceiling():
     """Worst-case query_model count of the handoff baseline, computed from its live constants.
 
@@ -169,7 +161,6 @@ def heuristic_cost(pipeline):
     return sum(node_cost(n) for n in pipeline)
 
 
-# --- Builder: validate, repair, and compile ---
 def _coerce_node(raw):
     """Turn one LLM-proposed node into a clean node dict, or None if its type is unusable."""
     if not isinstance(raw, dict):
@@ -191,9 +182,8 @@ def _coerce_node(raw):
 def validate_and_repair(raw_pipeline):
     """Repair an arbitrary proposed pipeline into one that satisfies every invariant.
 
-    Returns (pipeline, adjustments) where `adjustments` is a human-readable list of every change the
-    Builder made -- this is what "the builder will adjust the design" produces, and it is logged so
-    each generated-then-repaired architecture is auditable."""
+    Returns (pipeline, adjustments), where adjustments is a readable list of every change the
+    Builder made. It is logged so each generated-then-repaired architecture can be audited."""
     adjustments = []
 
     # 1. Coerce nodes, dropping any with an unknown type.
@@ -210,9 +200,8 @@ def validate_and_repair(raw_pipeline):
         pipeline.insert(0, {"type": "patient", "loop_cap": NODE_TYPES["patient"]["default_cap"]})
         adjustments.append("inserted required patient node (none proposed)")
 
-    # 2.5 Guarantee the patient is interviewed before any judge can terminate the run: if a judge
-    # precedes the first patient node, move that patient ahead of it (else a leading confidence gate
-    # could finalize before the PatientAgent ever engages).
+    # 2.5 If a judge precedes the first patient node, move the patient ahead of it: otherwise a
+    # leading confidence gate could finalize before the patient is ever interviewed.
     first_patient = next(i for i, n in enumerate(pipeline) if n["type"] == "patient")
     first_judge = next((i for i, n in enumerate(pipeline) if n["type"] == "judge"), None)
     if first_judge is not None and first_judge < first_patient:
@@ -243,9 +232,8 @@ def validate_and_repair(raw_pipeline):
             f"trimmed a {biggest['type']} loop_cap to {biggest['loop_cap']} to fit cost ceiling"
         )
 
-    # 4b. If trimming loop caps was not enough, drop non-essential nodes until the cost fits -- never
-    # the terminal judge (last node) and never the sole patient. Makes "cost <= handoff" a hard
-    # guarantee rather than a best-effort one.
+    # 4b. If trimming caps was not enough, drop non-essential nodes until the cost fits, never
+    # the terminal judge or the sole patient. This makes cost <= handoff a hard guarantee.
     while heuristic_cost(pipeline) > ceiling:
         droppable = None
         for i in range(len(pipeline) - 2, -1, -1):  # skip the terminal judge at index -1
@@ -263,7 +251,6 @@ def validate_and_repair(raw_pipeline):
     return pipeline, adjustments
 
 
-# --- Graph State ---
 class GraphState(TypedDict):
     last_message: str          # message passed to the next agent (patient reply, spec reply, ...)
     consult_msg: str           # doctor's latest consultation utterance (fed to the specialist)
@@ -295,7 +282,7 @@ def _diagnostic_confidence(doctor):
         val = float(re.findall(r"[01]?\.?[0-9]+", query_model(pr, sp))[0])
     except (ValueError, IndexError):
         return 0.0
-    # Clamp: a reply like "85%" parses to 85 and would otherwise clear GATE_EPSILON spuriously.
+    # A reply like "85%" parses to 85, which would clear GATE_EPSILON spuriously.
     return max(0.0, min(1.0, val))
 
 
@@ -315,7 +302,7 @@ def _make_node(node, node_id, agents, scenario):
             doc_msg, doc_state = doctor.inference_doctor(last, mode="patient")
             dialogue = state["dialogue"] + [{"speaker": "Doctor", "phase": "patient", "text": doc_msg}]
             early = doc_state == "consultation_needed"
-            # On consultation_needed the doctor returns without calling query_model, so don't count it.
+            # On consultation_needed the doctor returns without calling query_model.
             qc = state["query_count"] + (0 if early else 1)
             reply = ""
             if not early:
@@ -337,9 +324,8 @@ def _make_node(node, node_id, agents, scenario):
             qc = state["query_count"]
             dialogue = state["dialogue"]
             spec_type = state.get("specialist_type")
-            # First visit of THIS node: determine the specialist and instantiate the SpecialistAgent
-            # (setup cost 2). Keyed per node id so distinct specialist nodes consult distinct
-            # specialists rather than silently reusing the first one.
+            # Keyed per node id so distinct specialist nodes consult distinct specialists
+            # rather than reusing the first one.
             if agents.get(slot) is None:
                 spec_type, reason = doctor.determine_specialist()
                 agents[slot] = agents_mod.SpecialistAgent(scenario=scenario, specialty=spec_type)
@@ -364,9 +350,8 @@ def _make_node(node, node_id, agents, scenario):
         def critic_node(state):
             if agents["critic"] is None:
                 agents["critic"] = agents_mod.CriticAgent(scenario=scenario)
-            # Feed the critic the doctor's full reasoning trail, not state["last_message"] -- after a
-            # patient node the latter holds the PATIENT's reply, which the critic would mislabel as
-            # the doctor's. Mirrors how adversarial seeds its CriticAgent with the doctor's agent_hist.
+            # The critic gets the doctor's full trail, not state["last_message"]: after a
+            # patient node that holds the patient's reply, not the doctor's.
             critique = agents["critic"].inference_critic(doctor.agent_hist or state["last_message"])
             reply = doctor.respond_to_critique(critique)
             dialogue = state["dialogue"] + [
@@ -377,7 +362,6 @@ def _make_node(node, node_id, agents, scenario):
                     "query_count": state["query_count"] + 2, "early": False}
         return critic_node
 
-    # judge
     def judge_node(state):
         terminal = node.get("terminal", False)
         if terminal:
@@ -442,12 +426,11 @@ def build_graph(pipeline, agents, scenario):
         else:
             g.add_edge(nid, advance)
 
-    # Each node execution is one super-step; a loop can execute a node up to loop_cap times.
+    # One node execution is one super-step; a loop runs a node up to loop_cap times.
     recursion_limit = sum(n.get("loop_cap", 1) for n in pipeline) + 2 * len(pipeline) + 25
     return g.compile(), recursion_limit
 
 
-# --- Generator: the LLM architect ---
 class GraphGeneratorAgent(agents_mod.Agent):
     """LLM architect that designs a novel diagnostic pipeline for a single case.
 
@@ -523,7 +506,6 @@ class GraphGeneratorAgent(agents_mod.Agent):
         return self._default_pipeline(), False
 
 
-# --- Scenario runner ---
 def _score_run(run_log, diagnoses, scenario, scenario_idx):
     """Fill the standard scoring keys on run_log from the produced differential (reuses baseline
     grading: one LLM-judge grade_diagnoses call, plus embedding similarity and info-density)."""
@@ -538,7 +520,7 @@ def _score_run(run_log, diagnoses, scenario, scenario_idx):
     except Exception:
         true_embed = None
 
-    # Single grading call (adversarial's grade_diagnoses, shared with the baselines): the
+    # One grading call (adversarial's grade_diagnoses, shared with the baselines): the
     # matched rank determines every Top_k verdict (correct iff rank <= k).
     matched, rank = grade_diagnoses(diagnoses, scenario.diagnosis_information())
     for k in K_Values:
@@ -569,7 +551,7 @@ def _score_run(run_log, diagnoses, scenario, scenario_idx):
 
 
 def run_generate_scenario(scenario, dataset, scenario_idx):
-    """Dynamic-Generation single scenario: design -> build -> run -> score.
+    """One generated-architecture scenario: design, build, run, score.
 
     The generator designs a pipeline, the Builder repairs it and compiles a StateGraph, we invoke the
     graph, then score the resulting differential with the same grading the baselines use. Returns the
@@ -606,7 +588,6 @@ def run_generate_scenario(scenario, dataset, scenario_idx):
         "is_correct": None,
         "embedding_similarity": None,
         "best_embedding_similarity": None,
-        # Generation-specific provenance:
         "generated_pipeline": pipeline,
         "builder_adjustments": adjustments,
         "heuristic_cost": heuristic_cost(pipeline),
@@ -630,20 +611,34 @@ def run_generate_experiment(dataset, max_scenarios=NUM_SCENARIOS):
     completed = get_completed_scenarios(log_file)
     total_simulated = 0
 
-    for scenario_idx in _shard_range(min(NUM_SCENARIOS, max_scenarios)):
-        if scenario_idx in completed:
-            continue
+    _todo = [i for i in _shard_range(min(NUM_SCENARIOS, max_scenarios)) if i not in completed]
+    _cnt = {"sim": 0}
+    _cl = threading.Lock()
+    def _work(scenario_idx):
         scenario = scenario_loader.get_scenario(id=scenario_idx)
         if scenario is None:
-            continue
+            return
         try:
             run_log, _ = run_generate_scenario(scenario, dataset, scenario_idx)
         except Exception:
             import traceback
-            debugg_log[f"{dataset}_scenario_{scenario_idx}_error"] = traceback.format_exc()
-            continue
+            with _LOG_LOCK:
+                debugg_log[f"{dataset}_scenario_{scenario_idx}_error"] = traceback.format_exc()
+            return
         log_scenario_data(run_log, log_file)
-        total_simulated += 1
+        with _cl:
+            _cnt["sim"] += 1
+    if THREADS > 1:
+        try:
+            _get_client()
+        except Exception:
+            pass
+        with ThreadPoolExecutor(max_workers=THREADS) as _ex:
+            list(_ex.map(_work, _todo))
+    else:
+        for _i in _todo:
+            _work(_i)
+    total_simulated = _cnt["sim"]
 
     return (len(completed) + total_simulated) > 0
 

@@ -49,7 +49,6 @@ def accumulate(metrics, case):
     if "diagnoses_considered" in consult:
         metrics["avg_doctor_considered"].append(len(consult["diagnoses_considered"]))
     else:
-        # handle missing consultation gracefully
         metrics["avg_doctor_considered"].append(0)
 
     for k in K_VALUES:

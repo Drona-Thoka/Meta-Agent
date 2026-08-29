@@ -1,21 +1,34 @@
-__pycache__/*
-cache/
-results/*
-*.out
-# experiment output data - lives in Google Drive, not git (huge, live-written)
-baselines/logs/
-dynamics/logs/
-# per-model LOG_SUBDIR output trees (e.g. logs_flash) - also data, keep out of git
-baselines/logs_*/
-dynamics/logs_*/
-archive/
-logs_old_*/
-entrust
-sandbox
+# --- python ---
+__pycache__/
+*.pyc
+
+# --- secrets: never commit ---
 .env
-.pyc
-.claude
-# GCP service-account keys - NEVER commit (keep the real one outside the repo)
 *service-account*.json
 *gcp*key*.json
 gcp-vertex-key.json
+
+# --- local tooling ---
+.claude/
+
+# --- experiment output data ---
+baselines/logs/
+baselines/logs_*/
+orchestration/logs/
+orchestration/logs_*/
+orchestration/logs/
+orchestration/logs_*/
+archive/
+logs_old_*/
+*.out
+*.err
+
+# --- generated artifacts ---
+cache/
+calibration_results.txt
+
+# Regenerable figure artifacts: PNG previews and the embedded-data-URI gallery.
+# The PDFs (what the manuscript includes) ARE tracked.
+# Rebuild: python make_figures.py && python make_exhibits.py && python build_gallery.py
+figures/*.png
+figures/gallery.html
