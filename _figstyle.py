@@ -6,6 +6,8 @@ super-columns (diagnostic accuracy / process / efficiency), best-in-column boxin
 model-band row grouping, following the prior paper's Tables 1-7 layout. The shared arm palette
 and arm order live here so the figures and tables stay consistent.
 """
+import textwrap
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -58,7 +60,10 @@ MCOLOR = {"o4-mini": OI["blue"], "Flash-Lite": OI["orange"], "v4-pro": OI["green
 INK = "#14202a"
 MUTED = "#5a6b79"
 LINE = "#c9d3db"
-WIDE = 6.5
+# Author figures at the NeurIPS text width (5.5in), not wider. A 6.5in figure placed at
+# 0.95\linewidth is scaled to 0.80 on the page, so its 6.5pt tick labels print at 5.2pt;
+# drawing at the final size means point sizes mean what they say.
+WIDE = 5.5
 
 # accuracy ramp: pale slate -> teal -> deep teal (matches the gallery accent)
 SEQ = LinearSegmentedColormap.from_list("clinseq", ["#f3f6f8", "#bfe0e2", "#5bb0b8", "#0e7b86", "#0a4c54"])
@@ -117,6 +122,10 @@ def heatmap_table(col_specs, row_labels, row_bands=None, title=None, note=None,
     best_per_band: box the best cell within each row band instead of globally.
     Returns the Figure (caller saves).
     """
+    # Wrap before any geometry: a title or note longer than the table widens the saved bbox,
+    # and LaTeX then scales the whole figure down to fit, shrinking the numbers with it.
+    title = "\n".join(textwrap.wrap(title, 78)) if title else title
+    note = "\n".join(textwrap.wrap(note, 108)) if note else note
     nrows = len(row_labels)
     ncols = len(col_specs)
     band_h = 0.36
@@ -130,13 +139,34 @@ def heatmap_table(col_specs, row_labels, row_bands=None, title=None, note=None,
             x += group_gap
         colx.append(x); x += cell_w
     W = x + 0.1
-    H = (nrows + nbands) * cell_h + 1.2
+    note_lines = (note.count("\n") + 1) if note else 0
+    H = ((nrows + nbands) * cell_h + 1.2
+         + 0.24 * (title.count("\n") if title else 0)
+         + 0.20 * max(note_lines - 1, 0))
+    # never author wider than the text block: a wider canvas is only scaled back down by
+    # LaTeX, shrinking the type. Squeeze the columns instead.
+    if W > WIDE:
+        squeeze = (WIDE - 0.1 - label_w) / max(W - 0.1 - label_w, 1e-6)
+        cell_w *= squeeze; group_gap *= squeeze
+        colx, x = [], label_w
+        for c, cs in enumerate(col_specs):
+            if c > 0 and cs.get("group", "") != col_specs[c - 1].get("group", ""):
+                x += group_gap
+            colx.append(x); x += cell_w
+        W = x + 0.1
     fig = plt.figure(figsize=figsize or (max(WIDE, W), H))
     ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, W); ax.set_ylim(0, H); ax.axis("off")
 
+    # a title or note longer than the table widens the saved bbox, which LaTeX then scales the
+    # whole figure down to fit -- shrinking the numbers along with it
+    def _wrap(t, width):
+        return "\n".join(__import__("textwrap").wrap(t, width)) if t else t
+    title = _wrap(title, 78)
+    note = _wrap(note, 108)
     if title:
-        ax.text(0, H - 0.06, title, fontsize=12, fontweight="semibold", va="top", ha="left", color=INK)
-    top = H - (0.46 if title else 0.12)
+        ax.text(0, H - 0.06, title, fontsize=12, fontweight="semibold", va="top", ha="left",
+                color=INK, linespacing=1.35)
+    top = H - ((0.46 + 0.24 * title.count("\n")) if title else 0.12)
 
     # per-column colormap/norm; best index (global or per-band)
     norms, cmaps = [], []
@@ -170,7 +200,11 @@ def heatmap_table(col_specs, row_labels, row_bands=None, title=None, note=None,
             k += 1
         if grp:
             xa = colx[c]; xb = colx[k] + cell_w
-            ax.text((xa + xb) / 2, y_band, grp, ha="center", va="bottom", fontsize=8.3,
+            gfs = 8.3
+            gest = len(grp) * 0.58 * gfs / 46.8
+            if gest > (xb - xa) - 0.06:
+                gfs = max(6.0, gfs * ((xb - xa) - 0.06) / gest)
+            ax.text((xa + xb) / 2, y_band, grp, ha="center", va="bottom", fontsize=gfs,
                     fontweight="semibold", color=MUTED)
             ax.plot([xa + 0.02, xb - 0.02], [y_band - 0.03, y_band - 0.03], color=LINE, lw=1)
         c = k + 1
@@ -222,5 +256,6 @@ def heatmap_table(col_specs, row_labels, row_bands=None, title=None, note=None,
             draw_row(r, y_grid - (r + 1) * cell_h)
 
     if note:
-        ax.text(0, 0.04, note, fontsize=7.5, color=MUTED, va="bottom", ha="left")
+        ax.text(0, 0.04, note, fontsize=7.5, color=MUTED, va="bottom", ha="left",
+                linespacing=1.35)
     return fig

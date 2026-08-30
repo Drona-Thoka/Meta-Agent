@@ -60,6 +60,17 @@ def sup(fig, text, bottom=0.0, top=1.0, tight=True, y=None):
     """
     if tight:
         fig.tight_layout(rect=(0, bottom, 1, top))
+    # a title longer than the axes widens the saved bbox, and LaTeX then scales the whole
+    # figure down to fit the text block, shrinking every label with it
+    if len(text) > 62 and "\n" not in text:
+        words, lines, cur = text.split(), [], ""
+        for w in words:
+            if len(cur) + len(w) + 1 > 62:
+                lines.append(cur); cur = w
+            else:
+                cur = f"{cur} {w}".strip()
+        lines.append(cur)
+        text = "\n".join(lines)
     fig.suptitle(text, y=y if y is not None else top + 0.03)
 
 
@@ -192,9 +203,9 @@ def fig05_routing_gap():
     seen.pop("static architecture", None)
     seen = {"static architecture (coloured individually)":
             plt.Line2D([], [], marker="o", ls="", color="#8b98a3", ms=6), **seen}
-    fig.legend(seen.values(), seen.keys(), ncol=4, fontsize=7.5, loc="lower center", bbox_to_anchor=(0.5, 0.0))
+    fig.legend(seen.values(), seen.keys(), ncol=3, fontsize=7, loc="lower center", bbox_to_anchor=(0.5, 0.0))
     sup(fig, "Top-7 accuracy: static architectures, routers, best single architecture, "
-         "routing limit", bottom=0.1)
+         "routing limit", bottom=0.16)
     save(fig, 5, "routing_gap", "null")
 
 
@@ -385,8 +396,8 @@ def fig14_compute_pareto():
         ax.set_xlabel("utterances / case (log)", fontsize=9)
     axes[0].set_ylabel("Top-1 %")
     fig.legend(handles=[Patch(color=ARM_COLOR[a], label=S.disp(a)) for a in ARM_ORDER],
-               ncol=7, fontsize=7.5, loc="lower center", bbox_to_anchor=(0.5, 0.0))
-    sup(fig, "Top-1 accuracy vs compute (utterances per case)", bottom=0.09)
+               ncol=4, fontsize=7, loc="lower center", bbox_to_anchor=(0.5, 0.0))
+    sup(fig, "Top-1 accuracy vs compute (utterances per case)", bottom=0.16)
     save(fig, 14, "compute_pareto", "cost")
 
 
@@ -536,8 +547,8 @@ def fig23_dialogue_vs_acc():
     axes[0].set_xscale("log"); axes[0].set_xlabel("utterances / case (log)"); axes[0].set_ylabel("Top-1 %")
     axes[1].set_xlabel("info density"); axes[1].set_ylabel("Top-1 %")
     fig.legend(handles=[Patch(color=ARM_COLOR[a], label=S.disp(a)) for a in ARM_ORDER],
-               ncol=7, fontsize=7.5, loc="lower center", bbox_to_anchor=(0.5, 0.0))
-    sup(fig, "Top-1 accuracy vs compute and vs information density", bottom=0.1)
+               ncol=4, fontsize=7, loc="lower center", bbox_to_anchor=(0.5, 0.0))
+    sup(fig, "Top-1 accuracy vs compute and vs information density", bottom=0.16)
     save(fig, 23, "dialogue_vs_accuracy", "mechanism")
 
 
