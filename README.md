@@ -5,57 +5,15 @@ Synchronization and Orchestration for Clinical Diagnosis*.
 
 The study evaluates five **static** multi-agent architectures and three **orchestrating**
 architectures on clinical diagnosis, against three routing ablations, across three model
-families and two datasets — 334 scenarios per architecture per model, ~$1,400 of inference.
-Ten of the arms are runnable scripts; the theoretical routing limit is computed from the
+families and two datasets — 334 scenarios per architecture per model.
+Ten of the architectures are runnable scripts; the theoretical routing limit is computed from the
 static baselines' logs rather than run.
-
-## What the code shows
-
-The headline results are negative, and the code is arranged so each one can be checked
-independently:
-
-- **No router beats the best single architecture.** Blind, answer-informed (oracle), and
-  uniform-random routing all land at the mean architecture, well below the best arm and far
-  below the case-wise ceiling.
-- **The architectures are complementary, but only shallowly.** Two arms already cover ~85-90%
-  of what all five cover; the slice of cases solved by exactly one architecture — the only
-  slice a router could exploit — is thin.
-- **They share their blind spots.** Every pairwise φ correlation-of-correctness is positive:
-  architectures fail on the same cases rather than complementing each other.
-- **Nothing is stably best.** The Top-1 ranking crosses in every model × dataset cell,
-  inverting the prior work's ordering (which had adversarial on top; here it is redundant).
-- **Stronger models make routing *less* useful.** The oracle-minus-random gain falls to zero
-  or negative as capability rises, and the LLM asked to design architectures mode-collapses.
-
-## Reproducibility status — read this first
-
-| | Included | Size |
-|---|---|---|
-| Runner code, analysis, figure builders | ✅ | ~1 MB |
-| Scenario data (MedQA, NEJM, NEJM-Extended) | ✅ | 648 KB |
-| Built figures — the 59 PDFs the manuscript includes | ✅ | 1.6 MB |
-| **Raw per-scenario run logs** | ❌ **not in this repo** | **~710 MB** |
-| Figure PNG previews, `gallery.html` | ❌ regenerable | 11 MB |
 
 **The raw logs are not distributed here.** Every number, table, and figure in the paper is
 derived from the per-scenario JSON logs written under `baselines/logs*/` and
-`orchestration/logs*/`, and those are gitignored (~710 MB across three models). This has one
-consequence worth being blunt about:
+`orchestration/logs*/`.
 
-> **A fresh clone cannot rebuild the figures.** `make_figures.py` and friends read the logs;
-> without them they will find no data. The built PDFs are included so the exhibits themselves
-> can be inspected, but regenerating or re-analyzing them requires the logs.
-
-To get them, either request the log archive from the author, or re-run the suite (see
-[Reproducing from scratch](#reproducing-from-scratch) — budget ~$1,400 and several days).
-
-Two further caveats on exact reproduction:
-
-- **The models are non-deterministic and the study used a single seed.** Re-running will not
-  reproduce the paper's numbers exactly. The reported effects are large relative to the
-  differences at stake; per-case verdicts are not.
-- **Three of the models are proprietary and versioned by the provider.** `o4-mini`,
-  `gemini-3.1-flash-lite`, and `deepseek-v4-pro` may change or be retired underneath the code.
+To get them, either request the log archive from the author, or re-run the suite (1400$ USD approx.).
 
 ## Quickstart
 
@@ -159,13 +117,7 @@ for the complete suite:
 | Gemini-3.1-Flash-Lite | $110 |
 | deepseek-v4-pro | $299 |
 
-With `run_pool.ps1 -Max 3` the sweep lands at ~18-24 hours wall-clock per model. Raise `-Max`
-cautiously: eight concurrent workers exhausted the Vertex Flash-Lite quota and killed every
-job.
-
 ## Rebuilding the figures and tables
-
-No model calls — these read the logs only, so they need the log trees described above.
 
 ```bash
 python make_figures.py       # F01-F29 appendix pool
@@ -198,21 +150,18 @@ F01-F29 with captions.
 
 ## Analysis conventions
 
-Three conventions are load-bearing for anyone re-deriving the numbers:
+Conventions:
 
-- **`is_correct` in the logs equals Top-7**, not Top-1. Router-vs-baseline comparisons use
-  Top-7 as the matched metric for that reason. Top-1/3/5 are stored separately per scenario.
+- **`is_correct` in the logs equals Top-7**, not Top-1. Top-1/3/5 are stored separately per scenario.
 - **Scenarios are aligned across arms** (identical case IDs), so all arm comparisons are
   **paired** — McNemar and Cochran's Q rather than unpaired tests. See `STATS_METHODS.md`.
 - **Per-architecture dollar costs do not exist.** Token usage was logged per model, not per
-  arm, so compute is reported as a proxy: utterances per case, measured from the logs and
-  proportional to model calls. Dollars are reported only at the model level.
-
+  architecture, so compute is reported as a proxy. Utterances per case, measured from the logs and
+  proportional to model calls.
+  
 `analyze_tokens.py` reports measured tokens and dollars from the `token_usage.jsonl` each run
 writes. Set `PRICE_IN_PER_M` / `PRICE_OUT_PER_M` for the model you ran, and
 `PRICE_CACHED_IN_PER_M` if its cache discount is not the default quarter of the input rate.
-Cached prompt tokens matter: the DeepSeek run cached 75% of its 1.38B prompt tokens, so
-pricing them at the full input rate overstates that run's cost by roughly 85%.
 
 ## Data
 
@@ -223,14 +172,14 @@ General Hospital case records, and this study uses AgentClinic's text summarizat
 originally multi-modal cases rather than the images.
 
 The code, the logs, and the analysis use **214 MedQA and 120 NEJM-Extended** scenarios. Every
-arm logs all of them and they align across arms with nothing dropped, so each model × dataset
+architecture logs all of them, and they align across arms with nothing dropped, so each model × dataset
 cell is a complete paired design. (The manuscript's methods section states 213 and 119; the
 analysis layer's counts are the ones above.)
 
 Please cite AgentClinic and the original dataset sources if you use these files, and observe
 their terms — the MIT license below covers this repository's own code, not the upstream data.
 
-## Two deliberate oddities
+## Antiquated Notation
 
 **Log filenames keep their original identifiers.** Log and figure basenames use the names the
 runs executed under, which is also what the manuscript's appendix tables use:
