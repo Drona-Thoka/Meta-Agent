@@ -139,7 +139,7 @@ def M1_complementarity():
     files of different natural widths at the same \\linewidth rendered them at different type
     sizes -- 1.08x and 0.91x, an 18% mismatch inside a single figure.
     """
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(S.WIDE, 4.7),
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(S.WIDE, 4.0),
                                    gridspec_kw=dict(height_ratios=[1.0, 1.15], hspace=0.62))
 
     # --- top: greedy coverage ------------------------------------------------

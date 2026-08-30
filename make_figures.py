@@ -147,7 +147,7 @@ def fig03_topk_curves():
 
 def fig04_slope():
     """APPENDIX. MedQA vs NEJM slope per architecture, per model."""
-    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 3.2), sharey=True)
+    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 2.8), sharey=True)
     for ax, m in zip(axes, MODELS):
         for a in ARM_ORDER:
             r1 = D.topk_row(m, a, "MedQA"); r2 = D.topk_row(m, a, "NEJM_Ext")
@@ -163,7 +163,7 @@ def fig04_slope():
 # ================================================================== Theme 2: routing null
 def fig05_routing_gap():
     """MAIN. The routing-gap figure (Top-7): static architectures, routers, routing limit."""
-    fig, axes = plt.subplots(2, 3, figsize=(WIDE, 5.2), sharey=True)
+    fig, axes = plt.subplots(2, 3, figsize=(WIDE, 3.9), sharey=True)
     for r, (ds, _) in enumerate(D.DSETS):
         for c, m in enumerate(MODELS):
             ax = axes[r, c]
@@ -205,8 +205,7 @@ def fig05_routing_gap():
     seen = {"static architecture (coloured individually)":
             plt.Line2D([], [], marker="o", ls="", color="#8b98a3", ms=6), **seen}
     fig.legend(seen.values(), seen.keys(), ncol=3, fontsize=7, loc="lower center", bbox_to_anchor=(0.5, 0.0))
-    sup(fig, "Top-7 accuracy: static architectures, routers, best single architecture, "
-         "routing limit", bottom=0.16)
+    sup(fig, "Top-7 accuracy: architectures, routers and the routing limit", bottom=0.13)
     save(fig, 5, "routing_gap", "null")
 
 
@@ -278,7 +277,7 @@ def fig08_router_vs_ceiling():
 # ================================================================== Theme 3: why (rare)
 def fig09_wincount():
     """MAIN. U-shaped #architectures-correct distribution per model x dataset."""
-    fig, axes = plt.subplots(2, 3, figsize=(WIDE, 4.6), sharex=True, sharey=True)
+    fig, axes = plt.subplots(2, 3, figsize=(WIDE, 3.4), sharex=True, sharey=True)
     for r, (ds, _) in enumerate(D.DSETS):
         for c, m in enumerate(MODELS):
             ax = axes[r, c]
@@ -291,8 +290,9 @@ def fig09_wincount():
             if c == 0:
                 ax.set_ylabel(f"{DSET_LABEL[ds]}\n% of cases")
             ax.set_xticks(range(6))
-            if r == 1:
-                ax.set_xlabel("# architectures correct")
+            # one label under the middle column: three copies collide at this width
+            if r == 1 and c == 1:
+                ax.set_xlabel("# architectures correct", fontsize=9)
     sup(fig, "Number of architectures solving each case")
     save(fig, 9, "wincount_ushape", "why")
 
@@ -384,7 +384,7 @@ def fig13_routable_slice():
 # ================================================================== Theme 4: cost & compute
 def fig14_compute_pareto():
     """MAIN. Accuracy vs exact compute (utterances/case), per model."""
-    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 3.3), sharey=True)
+    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 2.7), sharey=True)
     for ax, m in zip(axes, MODELS):
         solo = D.behavioral(m, "solo")
         ax.axvline(solo["calls"], color="#bbbbbb", lw=0.8, ls=":", zorder=1)
@@ -537,7 +537,7 @@ def fig22_generate_budget():
 # ================================================================== Theme 6: mechanism
 def fig23_dialogue_vs_acc():
     """APPENDIX. Compute & info-density vs accuracy across architectures x models."""
-    fig, axes = plt.subplots(1, 2, figsize=(WIDE, 3.4))
+    fig, axes = plt.subplots(1, 2, figsize=(WIDE, 2.8))
     for m in MODELS:
         for a in ARM_ORDER:
             b = D.behavioral(m, a)
@@ -591,7 +591,7 @@ def fig25_redundant_ensembling():
 
 def fig26_embedding_taxonomy():
     """APPENDIX [compute]. Wrong-answer embedding-similarity distribution per architecture."""
-    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 3.3), sharey=True)
+    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 2.8), sharey=True)
     for ax, m in zip(axes, MODELS):
         ef = D.embedding_failure(m)
         labs = [a for a in BASE_ORDER if a in ef]
@@ -640,7 +640,7 @@ def fig28_forest():
     # of their own. Diamonds mark them, matching the routing figures.
     ROUTERS = ["grid", "oracle", "random"]
     rows = list(ARM_ORDER) + ROUTERS
-    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 3.7), sharex=True)
+    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 3.3), sharex=True)
     for ax, m in zip(axes, MODELS):
         ys = []
         for i, a in enumerate(rows):
