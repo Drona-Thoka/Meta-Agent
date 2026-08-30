@@ -20,7 +20,7 @@ OUT = os.path.join(ROOT, "tables")
 os.makedirs(OUT, exist_ok=True)
 
 STATIC = [d for d, _ in D.BASE_ARMS]
-DS_LABEL = {"MedQA": "MedQA", "NEJM_Ext": "NEJM-AI Extended"}
+DS_LABEL = {"MedQA": "MedQA-EXT", "NEJM_Ext": "NEJM-EXT"}
 # shading by Top-1 rank within the cell, strongest first -- matches the Section 4.1 table's
 # "row shading = Top-1 accuracy tier" convention
 SHADE = [50, 35, 22, 12, 5, 5, 5, 5]
@@ -40,9 +40,9 @@ def _shade_by_rank(values):
 
 
 HEADER = r"""    \toprule
-    & \multicolumn{4}{c}{Diagnostic accuracy} & Process & \multicolumn{3}{c}{Efficiency / information quality} \\
+    & \multicolumn{4}{c}{Diagnostic accuracy} & Process & \multicolumn{3}{c}{Info. quality} \\
     \cmidrule(lr){2-5} \cmidrule(lr){6-6} \cmidrule(lr){7-9}
-    Architecture & Top-1(\%) & Top-3(\%) & Top-5(\%) & Top-7(\%) & Avg tests & Avg emb & Avg best emb & Avg info den \\
+    Architecture & Top-1(\%) & Top-3(\%) & Top-5(\%) & Top-7(\%) & Avg tests & Avg emb & Best emb & Info den \\
     \midrule"""
 
 
@@ -65,12 +65,14 @@ def _table(caption, label, rows, note=None):
   \\centering
   \\caption{{{caption}}}
   \\label{{{label}}}
+  \\resizebox{{\\linewidth}}{{!}}{{%
   \\small
-  \\begin{{tabular*}}{{\\linewidth}}{{@{{\\extracolsep{{\\fill}}}}lcccccccc@{{}}}}
+  \\begin{{tabular}}{{lcccccccc}}
 {HEADER}
 {body}
     \\bottomrule
-  \\end{{tabular*}}{note_tex}
+  \\end{{tabular}}%
+  }}{note_tex}
 \\end{{table}}
 """
 

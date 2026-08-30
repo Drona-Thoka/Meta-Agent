@@ -87,7 +87,7 @@ def table_routing():
     cols = []
     for ci, (m, ds) in enumerate(cells):
         vals = [rowdefs[ri][1](m, ds) for ri in range(len(rowdefs))]
-        cols.append(dict(name=ds.replace("_Ext", "-Ext"), values=vals,
+        cols.append(dict(name=ds.replace("_Ext", "-EXT").replace("MedQA", "MedQA-EXT"), values=vals,
                          group=m, kind="seq", fmt="{:.0f}", vmin=20, vmax=100))
     fig = S.heatmap_table(cols, rows, title="Routers vs the theoretical routing limit (Top-7)",
                           note="Top-7 %. Routers: dynamic (blind LLM), oracle (answer-informed), random.",
@@ -129,7 +129,7 @@ def A_coverage():
     ax.set_ylabel("cases covered (%)  [Top-7]")
     ax.set_xticks(range(1, 6))
     ax.set_ylim(60, 100); ax.set_xlim(0.8, 6.0)
-    ax.set_title("Greedy coverage by number of\narchitectures combined (MedQA)", fontsize=11)
+    ax.set_title("Greedy coverage by number of\narchitectures combined (MedQA-EXT)", fontsize=11)
     save(fig, "A1_coverage_curve", "A", "Greedy coverage: complementarity saturates after 2 architectures.")
 
 def A_gap_bars():
@@ -142,8 +142,8 @@ def A_gap_bars():
     for xi, b, c in zip(x, best, ceil):
         ax.annotate(f"+{c-b:.0f}", (xi, c), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=8)
     ax.set_xticks(x); ax.set_xticklabels(MODELS); ax.set_ylabel("Top-7 %")
-    ax.legend(); ax.set_title("Best single architecture vs. the routing limit (MedQA)", fontsize=11)
-    save(fig, "A2_gap_bars", "A", "Best architecture vs routing-limit gap (MedQA).")
+    ax.legend(); ax.set_title("Best single architecture vs. the routing limit (MedQA-EXT)", fontsize=11)
+    save(fig, "A2_gap_bars", "A", "Best architecture vs routing-limit gap (MedQA-EXT).")
 
 def D_variance():
     fig, ax = plt.subplots(figsize=(S.WIDE, 3.2))
@@ -151,7 +151,7 @@ def D_variance():
     for m in MODELS:
         for ds, _ in D.DSETS:
             vp = D.variance_partition(m, ds)
-            labels.append(f"{m}\n{ds.replace('_Ext','-Ext')}")
+            labels.append(f"{m}\n{ds.replace('_Ext','-EXT').replace('MedQA','MedQA-EXT')}")
             case.append(100 * vp["frac_case"]); arm.append(100 * vp["frac_arm"]); resid.append(100 * vp["frac_resid"])
     x = np.arange(len(labels))
     ax.bar(x, case, color=S.TEAL, label="case difficulty")
@@ -178,7 +178,7 @@ def D_permutation():
     for xi in x:
         ax.annotate("p=0.002", (xi, max(obs[xi], nul[xi]) + 1.5), ha="center", fontsize=7.5, color=S.MUTED)
     ax.set_xticks(x); ax.set_xticklabels(MODELS); ax.set_ylabel("% of cases won by all architectures")
-    ax.legend(); ax.set_title("Observed vs. independence-null won-by-all rate (MedQA)")
+    ax.legend(); ax.set_title("Observed vs. independence-null won-by-all rate (MedQA-EXT)")
     save(fig, "D2_permutation_null", "D1/I", "Observed vs independence-null won-by-all (p=0.002).")
 
 def E_bump():
@@ -213,12 +213,12 @@ def F_capability():
     for xi, v in zip(x, ceilings):
         axes[0].annotate(f"{v:.1f}", (xi, v), xytext=(0, 3), textcoords="offset points",
                          ha="center", fontsize=8)
-    axes[0].set_title("Theoretical routing limit (MedQA)", fontsize=10)
+    axes[0].set_title("Theoretical routing limit (MedQA-EXT)", fontsize=10)
     omr = [d["oracle_minus_random"] for d in cc]
     axes[1].bar(x, omr, color=[S.TEAL if v <= 5 else S.GRAY for v in omr])
     axes[1].axhline(0, color="k", lw=0.8)
     axes[1].set_ylabel("oracle − random (pts)")
-    axes[1].set_title("Answer-informed routing gain (MedQA)", fontsize=10)
+    axes[1].set_title("Answer-informed routing gain (MedQA-EXT)", fontsize=10)
     # the single positive bar is the one the claim excludes, so say plainly what the grey means
     axes[1].annotate("grey: Flash-Lite MedQA, where two\narms collapse and any routing away\n"
                      "from them scores as a gain",
@@ -235,7 +235,7 @@ def G_difficulty():
     for m in MODELS:
         for ds, _ in D.DSETS:
             wd = D.win_distribution(m, ds); c = wd["counts"]; nn = wd["n"]
-            labels.append(f"{m}\n{ds.replace('_Ext','-Ext')}")
+            labels.append(f"{m}\n{ds.replace('_Ext','-EXT').replace('MedQA','MedQA-EXT')}")
             none.append(100 * c[0] / nn); one.append(100 * c[1] / nn)
             few.append(100 * (c[2] + c[3] + c[4]) / nn); allc.append(100 * c[5] / nn)
     x = np.arange(len(labels))
@@ -245,7 +245,7 @@ def G_difficulty():
     ax.bar(x, allc, bottom=np.array(none) + one + few, color="#27ae60", label="won by all")
     ax.set_xticks(x); ax.set_xticklabels(labels, fontsize=7.5); ax.set_ylabel("% of cases"); ax.set_ylim(0, 100)
     ax.legend(ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.01), fontsize=7.5)
-    ax.set_title("Win-count distribution, MedQA vs. NEJM-Ext", pad=24)
+    ax.set_title("Win-count distribution, MedQA-EXT vs. NEJM-EXT", pad=24)
     save(fig, "G1_difficulty_decomposition", "G", "NEJM's low ceiling is shared incapacity (won-by-none triples).")
 
 def H_generate():

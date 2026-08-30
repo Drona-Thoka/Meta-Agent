@@ -32,7 +32,7 @@ BASE_ORDER = [d for d, _ in D.BASE_ARMS]
 ARM_COLOR = S.ARM_COLOR
 MODELS = S.MODELS
 MCOLOR = S.MCOLOR
-DSET_LABEL = {"MedQA": "MedQA", "NEJM_Ext": "NEJM-Ext"}
+DSET_LABEL = {"MedQA": "MedQA-EXT", "NEJM_Ext": "NEJM-EXT"}
 # the selection routers are not architectures, so they have no ARM_COLOR entry
 ROUTER_COLOR = {"grid": OI["blue"], "oracle": OI["green"], "random": OI["orange"]}
 REGISTRY = {}  # num -> (slug, theme)
@@ -141,10 +141,10 @@ def fig04_slope():
             r1 = D.topk_row(m, a, "MedQA"); r2 = D.topk_row(m, a, "NEJM_Ext")
             if r1 and r2:
                 ax.plot([0, 1], [r1["t1"], r2["t1"]], "-o", ms=3, color=ARM_COLOR[a], label=S.disp(a))
-        ax.set_xticks([0, 1]); ax.set_xticklabels(["MedQA", "NEJM"]); ax.set_title(m)
+        ax.set_xticks([0, 1]); ax.set_xticklabels(["MedQA-EXT", "NEJM-EXT"]); ax.set_title(m)
     axes[0].set_ylabel("Top-1 %")
     axes[-1].legend(fontsize=7, loc="upper right")
-    sup(fig, "Difficulty compression: MedQA -> NEJM-Ext")
+    sup(fig, "Difficulty compression: MedQA-EXT to NEJM-EXT")
     save(fig, 4, "difficulty_slope", "landscape")
 
 
@@ -327,8 +327,8 @@ def fig11_unique_coverage():
         ax.bar(range(len(BASE_ORDER)), vals, color=[ARM_COLOR[a] for a in BASE_ORDER])
         ax.set_title(m); ax.set_xticks(range(len(BASE_ORDER)))
         ax.set_xticklabels(S.disps(BASE_ORDER), rotation=60, ha="right", fontsize=7)
-    axes[0].set_ylabel("% cases uniquely won (MedQA)")
-    sup(fig, "Cases won by exactly one architecture (MedQA)")
+    axes[0].set_ylabel("% cases uniquely won (MedQA-EXT)")
+    sup(fig, "Cases won by exactly one architecture (MedQA-EXT)")
     save(fig, 11, "unique_coverage", "why")
 
 
@@ -343,7 +343,7 @@ def fig12_leave_one_out():
         ax.set_xticks(range(len(BASE_ORDER)))
         ax.set_xticklabels(S.disps(BASE_ORDER), rotation=60, ha="right", fontsize=7)
     axes[0].set_ylabel("Routing limit lost if architecture removed (pts)")
-    sup(fig, "Routing limit lost when each architecture is removed (MedQA)")
+    sup(fig, "Routing limit lost when each architecture is removed (MedQA-EXT)")
     save(fig, 12, "leave_one_out_ceiling", "why")
 
 
