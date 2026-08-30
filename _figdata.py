@@ -60,9 +60,29 @@ def load(model_label, arm_disp, dataset):
     try:
         with open(p, encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, list) else []
+        return _dedupe(data) if isinstance(data, list) else []
     except (json.JSONDecodeError, OSError):
         return []
+
+
+def _dedupe(entries):
+    """Keep the first entry per scenario_id.
+
+    The o4-mini `adjust` MedQA log holds 232 rows because ids 0-17 were executed twice when a
+    sharded run was restarted. Without this, every pooled statistic double-counts those cases:
+    that cell read 56.03/75.00 Top-1/Top-7 against the 53.27/73.36 the paper reports. Entries
+    with no scenario_id are kept as-is rather than collapsed onto a single None key."""
+    seen, out = set(), []
+    for x in entries:
+        sid = x.get("scenario_id") if isinstance(x, dict) else None
+        if sid is None:
+            out.append(x)
+            continue
+        if sid in seen:
+            continue
+        seen.add(sid)
+        out.append(x)
+    return out
 
 
 def load_both(model_label, arm_disp):
@@ -344,8 +364,10 @@ def embedding_failure(model, arms=None):
 
 
 # ----------------------------------------------------------------------------- behavioral / generation
-def behavioral(model, arm):
-    e = load_both(model, arm)
+def behavioral(model, arm, dataset=None):
+    """Process/efficiency means for one architecture. `dataset` scopes to a single cell;
+    the default pools both, which is what the model-level figures want."""
+    e = load(model, arm, dataset) if dataset else load_both(model, arm)
     if not e:
         return None
     def avg(k):
