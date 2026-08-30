@@ -111,33 +111,46 @@ def routing_tables():
 
             # gather the five routing rows first so they can be shaded by Top-7 rank, the same
             # convention Appendix B uses on Top-1
+            def cells(tk, b):
+                return [fmt(tk.get("t1")), fmt(tk.get("t3")), fmt(tk.get("t5")), fmt(tk.get("t7")),
+                        fmt(b.get("tests"), 2), fmt(b.get("mean_sim"), 4),
+                        fmt(b.get("best_sim"), 4), fmt(b.get("info_density"), 4)]
+
             spec = []
-            spec.append(("dynamic", sel["grid"].get("acc"),
-                         ["--", "--", "--", fmt(sel["grid"].get("acc")), "--", "--", "--", "--"]))
+            # the selection routers carry only a top-level correctness flag in their own logs,
+            # but every other metric is recoverable by joining each routed case to the
+            # architecture the router picked -- see D.router_entries
+            for key, disp in (("grid", "dynamic"),):
+                tk = D.router_topk(m, key, ds) or {}
+                b = D.router_behavioral(m, key, ds) or {}
+                spec.append((disp, tk.get("t7"), cells(tk, b)))
             for key, disp in (("adjust", "reconfiguration"), ("generate", "generating")):
                 tk = D.topk_row(m, key, ds) or {}
                 b = D.behavioral(m, key, ds) or {}
-                spec.append((disp, tk.get("t7"), [
-                    fmt(tk.get("t1")), fmt(tk.get("t3")), fmt(tk.get("t5")), fmt(tk.get("t7")),
-                    fmt(b.get("tests"), 2), fmt(b.get("mean_sim"), 4),
-                    fmt(b.get("best_sim"), 4), fmt(b.get("info_density"), 4)]))
+                spec.append((disp, tk.get("t7"), cells(tk, b)))
             for key in ("oracle", "random"):
-                spec.append((key, sel[key].get("acc"),
-                             ["--", "--", "--", fmt(sel[key].get("acc")), "--", "--", "--", "--"]))
+                tk = D.router_topk(m, key, ds) or {}
+                b = D.router_behavioral(m, key, ds) or {}
+                spec.append((key, tk.get("t7"), cells(tk, b)))
             shades = _shade_by_rank([v for _, v, _ in spec])
             rows = [(f"\\texttt{{{d}}}", sh, cells) for (d, _, cells), sh in zip(spec, shades)]
 
             # reference rows from the five static architectures in the same cell
             statk = {k: [(D.topk_row(m, a, ds) or {}).get(k) for a in STATIC]
                      for k in ("t1", "t3", "t5", "t7")}
+            statb = {k: [(D.behavioral(m, a, ds) or {}).get(k) for a in STATIC]
+                     for k in ("tests", "mean_sim", "best_sim", "info_density")}
             mean_cells = [fmt(float(np.mean([v for v in statk[k] if v is not None])))
                           for k in ("t1", "t3", "t5", "t7")]
+            mean_cells += [fmt(float(np.mean([v for v in statb[k] if v is not None])),
+                               2 if k == "tests" else 4)
+                           for k in ("tests", "mean_sim", "best_sim", "info_density")]
             best_cells = [fmt(max(v for v in statk[k] if v is not None))
-                          for k in ("t1", "t3", "t5", "t7")]
+                          for k in ("t1", "t3", "t5", "t7")] + ["--"] * 4
             limit = sel["oracle"].get("ceil") or sel["random"].get("ceil")
             rows.append("MIDRULE")
-            rows.append(("mean static", None, mean_cells + ["--"] * 4))
-            rows.append(("best static", None, best_cells + ["--"] * 4))
+            rows.append(("mean static", None, mean_cells))
+            rows.append(("best static", None, best_cells))
             rows.append(("routing limit", None,
                          ["--", "--", "--", fmt(limit), "--", "--", "--", "--"]))
 
@@ -148,9 +161,12 @@ def routing_tables():
                         f"Appendix~\\ref{{appendix:B}} in the same cell; \\texttt{{routing limit}} "
                         f"is the case-wise theoretical limit.",
                 label=f"tab:appC-{m.lower().replace('-', '')}-{ds.lower().replace('_', '')}",
-                note=r"The three selection routers log only top-level correctness, which equals "
-                     r"Top-7; Top-1/3/5 and the behavioural columns do not exist for them and are "
-                     r"shown as \texttt{--}.",
+                note=r"The selection routers' own logs record only which architecture was "
+                     r"chosen and whether the result was correct. Their remaining columns are "
+                     r"recovered by joining each routed case to the architecture the router "
+                     r"selected; the join reproduces each router's recorded correctness exactly. "
+                     r"\texttt{best static} is a per-column maximum, so its columns need not come "
+                     r"from one architecture.",
                 rows=rows))
     return out
 

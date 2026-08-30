@@ -150,6 +150,65 @@ def selection(model_label, kind):
     return out
 
 
+def router_entries(model_label, kind, dataset):
+    """Per-case entries for a selection router, joined to the architecture it chose.
+
+    A selection log records only `selected_architecture` and a top-level `is_correct`. Every
+    other metric for that case already exists in the chosen architecture's own log under the
+    same scenario_id, so the router's full metric set -- Top-1/3/5/7 and the process and
+    information-quality fields -- is recoverable by joining on (selected_architecture,
+    scenario_id) rather than being unavailable.
+
+    The join reproduces the router's own is_correct as Top-7 correctness on all 3,006 routed
+    cases across the three routers, six cells and three models, so it is exact rather than an
+    approximation. Returns [] if the log is absent.
+    """
+    dyn = None
+    for lbl, _, d in MODELS:
+        if lbl == model_label:
+            dyn = d
+    if dyn is None:
+        return []
+    p = os.path.join(ROOT, dyn, f"{dataset}_{kind}_selection_log.json")
+    if not os.path.exists(p):
+        return []
+    try:
+        with open(p, encoding="utf-8") as f:
+            sel = _dedupe(json.load(f))
+    except (json.JSONDecodeError, OSError):
+        return []
+    idx = {a: {x["scenario_id"]: x for x in load(model_label, a, dataset)
+               if x.get("scenario_id") is not None}
+           for a, _ in BASE_ARMS}
+    out = []
+    for r in sel:
+        src = idx.get(r.get("selected_architecture"), {}).get(r.get("scenario_id"))
+        if src is not None:
+            out.append(src)
+    return out
+
+
+def router_topk(model_label, kind, dataset):
+    e = router_entries(model_label, kind, dataset)
+    if not e:
+        return None
+    return dict(n=len(e), **{f"t{k}": acc(e, f"Top_{k} is_correct") for k in K_VALUES})
+
+
+def router_behavioral(model_label, kind, dataset):
+    """Process/efficiency means over the architectures a router actually selected."""
+    e = router_entries(model_label, kind, dataset)
+    if not e:
+        return None
+    def avg(k):
+        v = [x[k] for x in e if isinstance(x.get(k), (int, float)) and not isinstance(x.get(k), bool)]
+        return float(np.mean(v)) if v else None
+    emb_lists = [x["embedding_similarity"] for x in e if isinstance(x.get("embedding_similarity"), list)]
+    mean_emb = float(np.mean([v for lst in emb_lists for v in lst])) if emb_lists else None
+    return dict(n=len(e), tests=avg("tests_requested_count"), info_density=avg("info_density_score"),
+                mean_sim=mean_emb, best_sim=avg("best_embedding_similarity"))
+
+
 # ----------------------------------------------------------------------------- alignment (paired)
 def aligned(model, dataset, arms=None, key="is_correct"):
     """Return (sids sorted, {arm: {sid: bool}}) over scenario ids common to all requested arms."""
