@@ -314,7 +314,7 @@ def H_generate():
     save(fig, "H1_generate_deficit", "H", "Generate loses to solo everywhere; design entropy uncorrelated with gain.")
 
 def I_phi():
-    fig, axes = plt.subplots(1, 3, figsize=(S.WIDE, 2.5))
+    fig, axes = plt.subplots(1, 3, figsize=(S.WIDE, 1.9))
     im = None
     for ax, m in zip(axes, MODELS):
         v = vecs(m, BASE); n = len(BASE); M = np.eye(n)
@@ -332,15 +332,18 @@ def I_phi():
         Mv = M.astype(float).copy(); np.fill_diagonal(Mv, np.nan)
         cmap = S.DIV.copy(); cmap.set_bad("#f2f5f7")
         im = ax.imshow(Mv, cmap=cmap, vmin=-0.6, vmax=0.6)
-        ax.set_xticks(range(n)); ax.set_xticklabels(S.disps(BASE), rotation=60, ha="right", fontsize=6.5)
-        ax.set_yticks(range(n)); ax.set_yticklabels(S.disps(BASE) if ax is axes[0] else [], fontsize=6.5)
+        # columns are in the same order as rows; the rotated copies below each panel were
+        # repeating the row labels three times and taking a third of the figure's height
+        ax.set_xticks(range(n)); ax.set_xticklabels([])
+        ax.set_yticks(range(n)); ax.set_yticklabels(S.disps(BASE) if ax is axes[0] else [], fontsize=7)
         for i in range(n):
             for j in range(n):
                 if i != j:
                     ax.text(j, i, f"{M[i,j]:.2f}", ha="center", va="center", fontsize=6,
                             color="white" if abs(M[i, j]) > 0.35 else S.INK)
         ax.set_title(m, fontsize=10)
-    fig.colorbar(im, ax=axes, fraction=0.02, pad=0.02, label="φ")
+    cb = fig.colorbar(im, ax=axes, fraction=0.018, pad=0.015, shrink=0.85, label="φ")
+    cb.ax.tick_params(labelsize=7)
     save(fig, "I1_phi_matrix", "I", "φ correlation matrix; all positive.")
 
 def table_baseline_avg():

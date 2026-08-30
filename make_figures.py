@@ -299,7 +299,7 @@ def fig09_wincount():
 
 def fig10_phi():
     """MAIN. Error-correlation (phi) matrix per model, over both datasets."""
-    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 2.9))
+    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 2.2))
     for ax, m in zip(axes, MODELS):
         v = vecs(m, BASE_ORDER)
         n = len(BASE_ORDER); M = np.eye(n)
@@ -318,8 +318,9 @@ def fig10_phi():
         Mv = M.astype(float).copy(); np.fill_diagonal(Mv, np.nan)
         cmap = S.DIV.copy(); cmap.set_bad("#f2f5f7")
         im = ax.imshow(Mv, cmap=cmap, vmin=-0.6, vmax=0.6)
-        ax.set_xticks(range(n)); ax.set_xticklabels(S.disps(BASE_ORDER), rotation=60, ha="right", fontsize=6.5)
-        ax.set_yticks(range(n)); ax.set_yticklabels(S.disps(BASE_ORDER) if ax is axes[0] else [], fontsize=6.5)
+        # columns follow the row order; see I1 -- the rotated copies were redundant
+        ax.set_xticks(range(n)); ax.set_xticklabels([])
+        ax.set_yticks(range(n)); ax.set_yticklabels(S.disps(BASE_ORDER) if ax is axes[0] else [], fontsize=7)
         for i in range(n):
             for j in range(n):
                 if i != j:
