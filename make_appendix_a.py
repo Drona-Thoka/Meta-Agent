@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Appendix A — prior-paper (Kim, Thoka et al., AgentClinic) architecture replication + full
+"""Appendix A — prior-paper (Liu et al. 2025, AgentClinic) architecture replication + full
 results, reproduced as heatmap-tables in this study's visual style. All numbers are verbatim from
 the prior paper's PDF (Tables 1,2,3,4,6,7,8); Table 5 is prose-only (source table not machine-
 extractable). Output: figures/AppA*_*.{pdf,png}.
@@ -50,7 +50,7 @@ def build_architecture_table():
     labels, cols = _cols_9(t["rows"])
     fig = S.heatmap_table(cols, labels,
                           title="Appendix A — prior paper Table 6: architecture comparison (GPT-4.1, single model)",
-                          note=t["caption"] + "  Source: Kim, Thoka et al., OpenReview It7AgR3A9H.",
+                          note=t["caption"] + "  Source: Liu et al. 2025, OpenReview It7AgR3A9H.",
                           cell_w=0.66, label_w=2.0)
     save(fig, "AppA_T6_architecture")
 

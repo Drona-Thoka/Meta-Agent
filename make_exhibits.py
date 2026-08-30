@@ -299,7 +299,7 @@ def I_phi():
     save(fig, "I1_phi_matrix", "I", "φ correlation matrix; all positive.")
 
 def table_baseline_avg():
-    """Sec 4.1: 5 static baselines, Kim-et-al.-style columns, averaged across 3 models x 2 datasets."""
+    """Sec 4.1: 5 static baselines, Liu-et-al.-style columns, averaged across 3 models x 2 datasets."""
     rows = S.disps(S.ARM_ORDER[:5])  # solo, handoff, hierarchical, redundant, adversarial
     cd = {k: [] for k in ["t1", "t3", "t5", "t7", "tests", "mean_sim", "best_sim", "id"]}
     for a in rows:
@@ -324,10 +324,10 @@ def table_baseline_avg():
     ]
     fig = S.heatmap_table(cols, rows,
                           title="Static baselines — accuracy & behaviour, averaged across 3 models × 2 datasets",
-                          note="Kim et al.-style columns (cf. their Table 6); 'Avg diagnoses considered' is omitted -- our "
+                          note="Liu et al.-style columns (cf. their Table 6); 'Avg diagnoses considered' is omitted -- our "
                                "Doctor Agent always outputs exactly Top-K=7 diagnoses, so that count is not a free "
                                "variable in this study's design. Best-in-column boxed.", cell_w=0.72, label_w=1.7)
-    save(fig, "J1_baseline_avg_table", "S4.1", "Static-baseline results averaged across all 3 models (Kim et al. Table-6 analog).")
+    save(fig, "J1_baseline_avg_table", "S4.1", "Static-baseline results averaged across all 3 models (Liu et al. Table-6 analog).")
 
 def fig_reconfiguration():
     """Sec 4.2: does Reconfiguration (adjust: router + hyperparameter tuning) beat plain routing or the baselines?"""

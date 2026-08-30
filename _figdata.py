@@ -383,7 +383,7 @@ def generation_provenance(model):
 
 
 # ----------------------------------------------------------------------------- claim-exhibit wrappers
-# Prior paper (Kim, Thoka et al., AgentClinic, OpenReview It7AgR3A9H) Table 6 architecture Top-1
+# Prior paper (Liu et al. 2025, AgentClinic, OpenReview It7AgR3A9H) Table 6 architecture Top-1
 # (single model/dataset: GPT-4.1, MedQA subset). Dynamic -> our `handoff` (confidence-gated
 # doctor-specialist handoff; see paper.tex Sec 3.3). Used by the claim-E prior-vs-new inversion table.
 PRIOR_TABLE6_TOP1 = {"adversarial": 64.67, "handoff": 53.33, "redundant": 45.66, "hierarchical": 32.00}

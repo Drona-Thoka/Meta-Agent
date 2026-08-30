@@ -133,7 +133,7 @@ def main():
         out.append("```latex\n" + tex_fig(base, label, cap) + "```\n")
 
     # ---------------- APPENDIX A
-    out.append("\n## Appendix A — prior-paper (Kim, Thoka et al., AgentClinic) replication + full results\n")
+    out.append("\n## Appendix A — prior-paper (Liu et al. 2025, AgentClinic) replication + full results\n")
     out.append(f"*Note:* {APP_A_NOTE}\n")
     for base, label, cap in APP_A:
         out.append(f"### `{base}`\n- **Shows:** {cap}\n")

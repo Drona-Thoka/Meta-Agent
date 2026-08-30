@@ -177,7 +177,13 @@ def heatmap_table(col_specs, row_labels, row_bands=None, title=None, note=None,
 
     y_head = y_band - 0.30
     for c, cs in enumerate(col_specs):
-        ax.text(colx[c] + cell_w / 2, y_head, cs["name"], ha="center", va="top", fontsize=8.1, color=INK)
+        # shrink a header that is wider than its column rather than letting it run into the
+        # neighbouring one (~0.58 em per char at this weight, cell_w is in the same units)
+        fs = 8.1
+        est = len(cs["name"]) * 0.58 * fs / 46.8
+        if est > cell_w - 0.04:
+            fs = max(6.2, fs * (cell_w - 0.04) / est)
+        ax.text(colx[c] + cell_w / 2, y_head, cs["name"], ha="center", va="top", fontsize=fs, color=INK)
     y_grid = y_head - 0.18
 
     def draw_row(r, y):

@@ -157,7 +157,7 @@ def build():
 <h2 class="sech" id="main">Main paper — 4 claims, 7 locked figures</h2>
 {''.join(claim_sections)}
 
-<h2 class="sech" id="appA">Appendix A — prior-paper (Kim, Thoka et al., AgentClinic) replication + full results</h2>
+<h2 class="sech" id="appA">Appendix A — prior-paper (Liu et al. 2025, AgentClinic) replication + full results</h2>
 <p class="secnote">OpenReview <code>It7AgR3A9H</code>. Table 5 (ablated-agent) is prose-only — its source table is rasterized/unextractable; see PRIOR_TABLE5_PROSE in <code>_figdata.py</code>.</p>
 <div class="grid">{appA_cards}</div>
 
