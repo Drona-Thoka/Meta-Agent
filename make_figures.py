@@ -385,7 +385,7 @@ def fig13_routable_slice():
 # ================================================================== Theme 4: cost & compute
 def fig14_compute_pareto():
     """MAIN. Accuracy vs exact compute (utterances/case), per model."""
-    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 2.7), sharey=True)
+    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 2.4), sharey=True)
     for ax, m in zip(axes, MODELS):
         solo = D.behavioral(m, "solo")
         ax.axvline(solo["calls"], color="#bbbbbb", lw=0.8, ls=":", zorder=1)
@@ -510,7 +510,7 @@ def fig19_modal_offmodal():
 
 def fig21_fallback():
     """APPENDIX. Fallback + builder-repair rates (~0): failure is the design, not plumbing."""
-    fig, ax = plt.subplots(figsize=(WIDE, 2.6))
+    fig, ax = plt.subplots(figsize=(WIDE, 1.95))
     x = np.arange(len(MODELS)); w = 0.35
     fb = [D.generation_provenance(m)["fallback_pct"] for m in MODELS]
     rp = [D.generation_provenance(m)["repair_pct"] for m in MODELS]
@@ -573,7 +573,7 @@ def fig24_adversarial_churn():
 
 def fig25_redundant_ensembling():
     """APPENDIX. Redundant: any-doctor-correct vs vote vs solo."""
-    fig, ax = plt.subplots(figsize=(WIDE, 3.0))
+    fig, ax = plt.subplots(figsize=(WIDE, 2.65))
     x = np.arange(len(MODELS)); w = 0.27
     def pct(m, k):
         e = D.load_both(m, "redundant")
@@ -676,7 +676,7 @@ def fig28_forest():
 def fig29_mcnemar():
     """APPENDIX [compute]. FDR-corrected pairwise McNemar significance, per model."""
     from statsmodels.stats.multitest import multipletests
-    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 3.0))
+    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 2.65))
     for ax, m in zip(axes, MODELS):
         v = vecs(m, ARM_ORDER, key="Top_1 is_correct")
         n = len(ARM_ORDER); P = np.ones((n, n)); pairs = []

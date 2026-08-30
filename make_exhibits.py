@@ -139,7 +139,7 @@ def M1_complementarity():
     files of different natural widths at the same \\linewidth rendered them at different type
     sizes -- 1.08x and 0.91x, an 18% mismatch inside a single figure.
     """
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(S.WIDE, 4.0),
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(S.WIDE, 3.25),
                                    gridspec_kw=dict(height_ratios=[1.0, 1.15], hspace=0.62))
 
     # --- top: greedy coverage ------------------------------------------------
@@ -191,7 +191,7 @@ def A_gap_bars():
     save(fig, "A2_gap_bars", "A", "Best architecture vs routing-limit gap (MedQA-EXT).")
 
 def D_variance():
-    fig, ax = plt.subplots(figsize=(S.WIDE, 3.2))
+    fig, ax = plt.subplots(figsize=(S.WIDE, 2.35))
     labels, case, arm, resid = [], [], [], []
     for m in MODELS:
         for ds, _ in D.DSETS:
@@ -229,7 +229,7 @@ def D_permutation():
 def E_bump():
     rm = D.arm_rank_matrix()
     cells = rm["cells"]; n = len(cells)
-    fig, ax = plt.subplots(figsize=(S.WIDE, 2.9))
+    fig, ax = plt.subplots(figsize=(S.WIDE, 2.45))
     for a in BASE:
         r = rm["ranks"][a]
         ax.plot(range(n), r, "-o", color=ARMC[a], ms=6, lw=2)
