@@ -294,24 +294,36 @@ def G_difficulty():
     save(fig, "G1_difficulty_decomposition", "G", "NEJM's low ceiling is shared incapacity (won-by-none triples).")
 
 def H_generate():
-    fig, axes = plt.subplots(1, 2, figsize=(S.WIDE, 2.7))
+    # Labels here are kept short on purpose: at the text width the long forms collided -- the two
+    # panel titles ran into each other and the right y-label crossed the left title.
+    fig, axes = plt.subplots(1, 2, figsize=(S.WIDE, 2.05),
+                             gridspec_kw=dict(wspace=0.30))
     x = np.arange(len(MODELS)); w = 0.35
     d_solo = [D.topk_total(m, "generate")["t1"] - D.topk_total(m, "solo")["t1"] for m in MODELS]
     d_best = [D.topk_total(m, "generate")["t1"] - max(D.topk_total(m, a)["t1"] for a, _ in D.BASE_ARMS) for m in MODELS]
     axes[0].bar(x - w / 2, d_solo, w, label="vs solo", color=S.TEAL)
-    axes[0].bar(x + w / 2, d_best, w, label="vs best architecture", color=S.CORAL)
-    axes[0].axhline(0, color="k", lw=0.8); axes[0].set_xticks(x); axes[0].set_xticklabels(MODELS, fontsize=8)
-    axes[0].set_ylabel("generating Top-1 deficit (pts)"); axes[0].legend(fontsize=7.5)
-    axes[0].set_title("Accuracy deficit vs. solo and best architecture", fontsize=10)
+    axes[0].bar(x + w / 2, d_best, w, label="vs best", color=S.CORAL)
+    axes[0].axhline(0, color="k", lw=0.8)
+    axes[0].set_xticks(x); axes[0].set_xticklabels(MODELS, fontsize=8)
+    axes[0].set_ylabel("Top-1 deficit (pts)", fontsize=9)
+    # the bars run downward from zero, so the legend goes at the foot of the panel where the
+    # shortest pair leaves room, not over the o4-mini bar
+    axes[0].legend(fontsize=7.5, loc="lower center", ncol=2, frameon=False,
+                   bbox_to_anchor=(0.5, -0.02), columnspacing=1.0, handlelength=1.2)
+    axes[0].set_ylim(min(d_best) * 1.32, 1.0)
+    axes[0].set_title("vs. solo and best architecture", fontsize=9.5)
+
     ent = [D.shape_entropy(m) for m in MODELS]
-    axes[1].scatter(ent, d_solo, s=70, color=[S.MCOLOR[m] for m in MODELS], edgecolor="k", lw=0.4)
-    for m, e, d in zip(MODELS, ent, d_solo):
-        axes[1].annotate(m, (e, d), xytext=(4, 4), textcoords="offset points", fontsize=7.5)
-    axes[1].set_xlabel("design entropy (bits)")
-    axes[1].set_ylabel("generating Top-1 deficit vs solo (pts)", fontsize=9)
-    axes[1].set_title("Deficit vs. pipeline design entropy", fontsize=10)
+    axes[1].scatter(ent, d_solo, s=60, color=[S.MCOLOR[m] for m in MODELS], edgecolor="k", lw=0.4)
+    for m, e, dv in zip(MODELS, ent, d_solo):
+        axes[1].annotate(m, (e, dv), xytext=(0, 7), textcoords="offset points",
+                         ha="center", fontsize=7.5)
+    axes[1].set_xlabel("design entropy (bits)", fontsize=9)
+    axes[1].set_ylabel("deficit vs solo (pts)", fontsize=9)
+    axes[1].set_xlim(-0.25, 2.15); axes[1].margins(y=0.28)
+    axes[1].set_title("vs. pipeline design entropy", fontsize=9.5)
     fig.tight_layout()
-    save(fig, "H1_generate_deficit", "H", "Generate loses to solo everywhere; design entropy uncorrelated with gain.")
+    save(fig, "H1_generate_deficit", "H", "Generating loses to solo on every model; design entropy does not rescue it.")
 
 def I_phi():
     fig, axes = plt.subplots(1, 3, figsize=(S.WIDE, 1.9))
