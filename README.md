@@ -37,9 +37,7 @@ figures/          built exhibits (PDF for the manuscript, PNG previews are gitig
 *.jsonl           AgentClinic scenario data (MedQA, NEJM, NEJM-Extended)
 _figdata.py       the single analysis layer: log loading, arm alignment, statistics
 _figstyle.py      shared palette + the heatmap-table renderer
-run_pool.ps1      Windows work-pool runner for a full model sweep
 RUN_COMMANDS.txt  paste-ready per-model command sequences
-STATS_METHODS.md  the statistical protocol behind Appendix A
 ```
 
 ### Architectures
