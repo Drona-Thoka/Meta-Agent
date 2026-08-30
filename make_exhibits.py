@@ -117,7 +117,7 @@ def table_prior_vs_new():
 
 # ============================================================ FIGURES
 def A_coverage():
-    fig, ax = plt.subplots(figsize=(S.WIDE, 3.4))
+    fig, ax = plt.subplots(figsize=(S.WIDE, 2.5))
     for m in MODELS:
         gc = D.greedy_coverage(m, "MedQA")
         x = range(1, len(gc["coverage"]) + 1)
@@ -184,7 +184,7 @@ def D_permutation():
 def E_bump():
     rm = D.arm_rank_matrix()
     cells = rm["cells"]; n = len(cells)
-    fig, ax = plt.subplots(figsize=(S.WIDE, 3.6))
+    fig, ax = plt.subplots(figsize=(S.WIDE, 2.9))
     for a in BASE:
         r = rm["ranks"][a]
         ax.plot(range(n), r, "-o", color=ARMC[a], ms=6, lw=2)
@@ -249,7 +249,7 @@ def G_difficulty():
     save(fig, "G1_difficulty_decomposition", "G", "NEJM's low ceiling is shared incapacity (won-by-none triples).")
 
 def H_generate():
-    fig, axes = plt.subplots(1, 2, figsize=(S.WIDE, 3.1))
+    fig, axes = plt.subplots(1, 2, figsize=(S.WIDE, 2.7))
     x = np.arange(len(MODELS)); w = 0.35
     d_solo = [D.topk_total(m, "generate")["t1"] - D.topk_total(m, "solo")["t1"] for m in MODELS]
     d_best = [D.topk_total(m, "generate")["t1"] - max(D.topk_total(m, a)["t1"] for a, _ in D.BASE_ARMS) for m in MODELS]
@@ -269,7 +269,7 @@ def H_generate():
     save(fig, "H1_generate_deficit", "H", "Generate loses to solo everywhere; design entropy uncorrelated with gain.")
 
 def I_phi():
-    fig, axes = plt.subplots(1, 3, figsize=(S.WIDE, 2.9))
+    fig, axes = plt.subplots(1, 3, figsize=(S.WIDE, 2.5))
     im = None
     for ax, m in zip(axes, MODELS):
         v = vecs(m, BASE); n = len(BASE); M = np.eye(n)

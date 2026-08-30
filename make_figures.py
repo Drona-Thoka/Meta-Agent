@@ -71,7 +71,8 @@ def sup(fig, text, bottom=0.0, top=1.0, tight=True, y=None):
                 cur = f"{cur} {w}".strip()
         lines.append(cur)
         text = "\n".join(lines)
-    fig.suptitle(text, y=y if y is not None else top + 0.03)
+    extra = text.count("\n")
+    fig.suptitle(text, y=y if y is not None else top + 0.03 + 0.045 * extra)
 
 
 def vecs(model, arms, key="is_correct"):
@@ -360,7 +361,7 @@ def fig12_leave_one_out():
 
 def fig13_routable_slice():
     """MAIN candidate. Stacked won-by none/one/few/all per model x dataset."""
-    fig, ax = plt.subplots(figsize=(WIDE, 3.4))
+    fig, ax = plt.subplots(figsize=(WIDE, 2.7))
     labels, none, one, few, allc = [], [], [], [], []
     for m in MODELS:
         for ds, _ in D.DSETS:
@@ -639,7 +640,7 @@ def fig28_forest():
     # of their own. Diamonds mark them, matching the routing figures.
     ROUTERS = ["grid", "oracle", "random"]
     rows = list(ARM_ORDER) + ROUTERS
-    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 4.3), sharex=True)
+    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 3.7), sharex=True)
     for ax, m in zip(axes, MODELS):
         ys = []
         for i, a in enumerate(rows):
@@ -660,10 +661,11 @@ def fig28_forest():
         ax.axhline(len(ARM_ORDER) - 0.5, color=S.LINE, lw=1.0)
         ax.set_yticks(range(len(rows))); ax.set_yticklabels(ys if ax is axes[0] else [], fontsize=8)
         ax.set_title(m); ax.invert_yaxis()
-        ax.set_xticks([0, 10, 20, 30, 40, 50, 60, 70])
-    # one shared x-label instead of the same string repeated under all three panels
-    fig.supxlabel("Top-1 % (Wilson 95% CI)", fontsize=10, y=0.0)
-    sup(fig, "Top-1 accuracy per architecture and router, with Wilson 95% CIs")
+        ax.set_xticks([0, 20, 40, 60])
+    # one shared x-label, on the middle panel so it sits directly under the axes rather than
+    # at the bottom of the figure with a gap tight_layout cannot close
+    axes[1].set_xlabel("Top-1 % (Wilson 95% CI)", fontsize=9)
+    sup(fig, "Top-1 accuracy per architecture and router")
     fig.text(0.5, -0.075, "Below the rule: the three selection routers. Their Top-1 rate is the "
              "Top-1 rate of the architecture each routed case was sent to.",
              ha="center", fontsize=6.8, color=S.MUTED)

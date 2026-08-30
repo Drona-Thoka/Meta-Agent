@@ -35,6 +35,8 @@ ALL_ARMS = BASE_ARMS + DYN_ARMS
 ARM_SOURCE = {**{d: "b" for d, _ in BASE_ARMS}, **{d: "d" for d, _ in DYN_ARMS}}
 ARM_KEY = {d: k for d, k in ALL_ARMS}
 DSETS = [("MedQA", 214), ("NEJM_Ext", 120)]
+# printed dataset names, as defined in the Methods section
+DS_DISPLAY = {"MedQA": "MedQA-EXT", "NEJM_Ext": "NEJM-EXT"}
 K_VALUES = [1, 3, 5, 7]
 
 # Model-level costs (dollars). Per-arm dollars are not available
@@ -633,7 +635,7 @@ def arm_rank_matrix(arms=None):
         order = sorted(arms, key=lambda a: -(vals[a] if vals[a] is not None else -1))
         for a in arms:
             ranks[a].append(order.index(a) + 1)
-    return dict(cells=[f"{m}\n{ds.replace('_Ext','-Ext')}" for m, ds in cells], ranks=ranks)
+    return dict(cells=[f"{m}\n{DS_DISPLAY[ds]}" for m, ds in cells], ranks=ranks)
 
 
 def shape_entropy(model):

@@ -84,6 +84,8 @@ GRAY = "#c9d3db"
 def apply_style():
     plt.rcParams.update({
         "figure.dpi": 130, "savefig.dpi": 200, "savefig.bbox": "tight",
+        # the default 0.1in pad is applied on all four sides of every saved figure
+        "savefig.pad_inches": 0.015,
         "font.family": "DejaVu Sans", "font.size": 10.5,
         "axes.titlesize": 12, "axes.titleweight": "semibold", "axes.labelsize": 10.5,
         "axes.labelcolor": INK, "text.color": INK, "axes.edgecolor": "#5a6b79",
