@@ -188,6 +188,12 @@ def router_entries(model_label, kind, dataset):
     return out
 
 
+def router_load_both(model_label, kind):
+    """Joined router entries pooled over both datasets, the router analogue of load_both."""
+    return (router_entries(model_label, kind, "MedQA")
+            + router_entries(model_label, kind, "NEJM_Ext"))
+
+
 def router_topk(model_label, kind, dataset):
     e = router_entries(model_label, kind, dataset)
     if not e:

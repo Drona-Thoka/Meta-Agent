@@ -623,25 +623,39 @@ def fig27_ranking():
 # ================================================================== Theme 7: statistics
 def fig28_forest():
     """APPENDIX [compute]. Top-1 accuracy per architecture with Wilson 95% CIs, per model."""
-    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 3.4), sharex=True)
+    # The three selection routers sit below a separator. Their Top-1 rate comes from joining each
+    # routed case to the architecture the router chose (D.router_load_both); they carry no Top-1
+    # of their own. Diamonds mark them, matching the routing figures.
+    ROUTERS = ["grid", "oracle", "random"]
+    rows = list(ARM_ORDER) + ROUTERS
+    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 4.3), sharex=True)
     for ax, m in zip(axes, MODELS):
         ys = []
-        for i, a in enumerate(ARM_ORDER):
-            e = D.load_both(m, a)
+        for i, a in enumerate(rows):
+            is_router = a in ROUTERS
+            e = D.router_load_both(m, a) if is_router else D.load_both(m, a)
             k = sum(1 for z in e if z.get("Top_1 is_correct")); n = len(e)
-            p, lo, hi = D.wilson_ci(k, n)
-            ax.errorbar(p, i, xerr=[[p - lo], [hi - p]], fmt="o", color=ARM_COLOR[a], capsize=2, ms=5)
+            if not n:
+                ys.append(S.disp(a))
+                continue
+            pt, lo, hi = D.wilson_ci(k, n)
+            ax.errorbar(pt, i, xerr=[[pt - lo], [hi - pt]],
+                        fmt="D" if is_router else "o",
+                        color=ROUTER_COLOR[a] if is_router else ARM_COLOR[a],
+                        capsize=2, ms=5.5 if is_router else 5,
+                        markeredgecolor="white" if is_router else "none",
+                        markeredgewidth=0.6)
             ys.append(S.disp(a))
-        ax.set_yticks(range(len(ARM_ORDER))); ax.set_yticklabels(ys if ax is axes[0] else [], fontsize=8)
+        ax.axhline(len(ARM_ORDER) - 0.5, color=S.LINE, lw=1.0)
+        ax.set_yticks(range(len(rows))); ax.set_yticklabels(ys if ax is axes[0] else [], fontsize=8)
         ax.set_title(m); ax.invert_yaxis()
         ax.set_xticks([0, 10, 20, 30, 40, 50, 60, 70])
     # one shared x-label instead of the same string repeated under all three panels
     fig.supxlabel("Top-1 % (Wilson 95% CI)", fontsize=10, y=0.0)
-    sup(fig, "Top-1 accuracy per architecture, with Wilson 95% CIs")
-    # the selection routers cannot appear here: their per-scenario logs record only the
-    # top-level is_correct (= Top-7), so no Top-1 rate exists for them
-    fig.text(0.5, -0.09, "Selection routers (dynamic / oracle / random) are omitted: their logs "
-             "record Top-7 correctness only.", ha="center", fontsize=6.8, color=S.MUTED)
+    sup(fig, "Top-1 accuracy per architecture and router, with Wilson 95% CIs")
+    fig.text(0.5, -0.075, "Below the rule: the three selection routers. Their Top-1 rate is the "
+             "Top-1 rate of the architecture each routed case was sent to.",
+             ha="center", fontsize=6.8, color=S.MUTED)
     save(fig, 28, "forest_ci", "stats")
 
 
