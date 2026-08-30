@@ -641,7 +641,7 @@ def fig28_forest():
     # of their own. Diamonds mark them, matching the routing figures.
     ROUTERS = ["grid", "oracle", "random"]
     rows = list(ARM_ORDER) + ROUTERS
-    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 3.3), sharex=True)
+    fig, axes = plt.subplots(1, 3, figsize=(WIDE, 2.45), sharex=True)
     for ax, m in zip(axes, MODELS):
         ys = []
         for i, a in enumerate(rows):
