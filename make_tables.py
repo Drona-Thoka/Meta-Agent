@@ -14,6 +14,7 @@ import os
 import numpy as np
 
 import _figdata as D
+import _figstyle as S
 
 ROOT = D.ROOT
 OUT = os.path.join(ROOT, "tables")
@@ -197,8 +198,72 @@ def prior_table6():
              r"returns exactly Top-$K$=7 diagnoses, so it is not a free variable here.")
 
 
+# ------------------------------------------------------------------ the ranking inversion
+def inversion_table():
+    """Prior single-model Top-1 ranking against this study's three models.
+
+    Replaces a rendered heatmap image with a native table, and states the inversion as two rank
+    columns rather than leaving the reader to compare colour shades. Ranks are computed only
+    over the four architectures the prior study actually compared, so the comparison is
+    like-for-like; the other three rows carry no prior value.
+    """
+    prior = D.PRIOR_TABLE6_TOP1
+    common = ["adversarial", "handoff", "redundant", "hierarchical"]
+    new_only = ["solo", "adjust", "generate"]
+
+    def mean_t1(a):
+        return float(np.mean([D.topk_total(m, a)["t1"] for m, _, _ in D.MODELS]))
+
+    prank = {a: i + 1 for i, a in enumerate(sorted(common, key=lambda x: -prior[x]))}
+    nrank = {a: i + 1 for i, a in enumerate(sorted(common, key=lambda x: -mean_t1(x)))}
+    shade = {1: 50, 2: 35, 3: 22, 4: 12}
+
+    header = (r"""    \toprule
+    & \multicolumn{2}{c}{Prior study (GPT-4.1)} & \multicolumn{5}{c}{This study (3 models)} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-8}
+    Architecture & Top-1(\%) & Rank & o4-mini & Flash-Lite & v4-pro & Mean Top-1(\%) & Rank \\
+    \midrule""").replace("{2-3}", "{2-3}")
+
+    lines = []
+    for a in sorted(common, key=lambda x: -prior[x]):
+        cells = [f"{prior[a]:.2f}", str(prank[a])]
+        cells += [f"{D.topk_total(m, a)['t1']:.2f}" for m, _, _ in D.MODELS]
+        cells += [f"{mean_t1(a):.2f}", f"\\textbf{{{nrank[a]}}}"]
+        lines.append(f"    \\rowcolor{{tealrow!{shade[prank[a]]}}} \\texttt{{{a}}} & "
+                     + " & ".join(cells) + r" \\")
+    lines.append(r"    \midrule")
+    for a in new_only:
+        cells = ["--", "--"]
+        cells += [f"{D.topk_total(m, a)['t1']:.2f}" for m, _, _ in D.MODELS]
+        cells += [f"{mean_t1(a):.2f}", "--"]
+        lines.append(f"    \\texttt{{{S.disp(a)}}} & " + " & ".join(cells) + r" \\")
+
+    body = "\n".join(lines)
+    note = (r"Rank is over the four architectures the prior study compared, so the two rank "
+            r"columns are like-for-like; row shading is the prior rank, which the new rank column "
+            r"no longer follows. \texttt{solo}, \texttt{reconfiguration} and \texttt{generating} "
+            r"have no prior value: the first was not among the architectures compared in that "
+            r"table and the other two are introduced here.")
+    return f"""\\begin{{table}}[H]
+  \\centering
+  \\caption{{Prior single-model Top-1 ranking against this study's three models. The ordering
+  inverts: \\texttt{{redundant}} moves from third to first and \\texttt{{adversarial}} from first to
+  second, while \\texttt{{hierarchical}} stays last.}}
+  \\label{{tab:appB-inversion}}
+  \\small
+  \\begin{{tabular*}}{{\\linewidth}}{{@{{\\extracolsep{{\\fill}}}}lccccccc@{{}}}}
+{header}
+{body}
+    \\bottomrule
+  \\end{{tabular*}}
+  \\vspace{{2pt}}
+  {{\\footnotesize {note}}}
+\\end{{table}}
+"""
+
+
 def main():
-    b = [prior_table6()] + static_tables()
+    b = [prior_table6(), inversion_table()] + static_tables()
     c = routing_tables()
     for name, blocks in (("appB_static.tex", b), ("appC_routing.tex", c)):
         p = os.path.join(OUT, name)

@@ -23,6 +23,33 @@
 
 \begin{table}[H]
   \centering
+  \caption{Prior single-model Top-1 ranking against this study's three models. The ordering
+  inverts: \texttt{redundant} moves from third to first and \texttt{adversarial} from first to
+  second, while \texttt{hierarchical} stays last.}
+  \label{tab:appB-inversion}
+  \small
+  \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lccccccc@{}}
+    \toprule
+    & \multicolumn{2}{c}{Prior study (GPT-4.1)} & \multicolumn{5}{c}{This study (3 models)} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-8}
+    Architecture & Top-1(\%) & Rank & o4-mini & Flash-Lite & v4-pro & Mean Top-1(\%) & Rank \\
+    \midrule
+    \rowcolor{tealrow!50} \texttt{adversarial} & 64.67 & 1 & 46.71 & 43.71 & 46.41 & 45.61 & \textbf{2} \\
+    \rowcolor{tealrow!35} \texttt{handoff} & 53.33 & 2 & 47.60 & 24.25 & 47.01 & 39.62 & \textbf{3} \\
+    \rowcolor{tealrow!22} \texttt{redundant} & 45.66 & 3 & 53.29 & 41.32 & 50.60 & 48.40 & \textbf{1} \\
+    \rowcolor{tealrow!12} \texttt{hierarchical} & 32.00 & 4 & 52.10 & 5.39 & 46.11 & 34.53 & \textbf{4} \\
+    \midrule
+    \texttt{solo} & -- & -- & 38.32 & 47.90 & 48.20 & 44.81 & -- \\
+    \texttt{reconfiguration} & -- & -- & 44.61 & 25.75 & 52.40 & 40.92 & -- \\
+    \texttt{generating} & -- & -- & 29.94 & 41.02 & 36.23 & 35.73 & -- \\
+    \bottomrule
+  \end{tabular*}
+  \vspace{2pt}
+  {\footnotesize Rank is over the four architectures the prior study compared, so the two rank columns are like-for-like; row shading is the prior rank, which the new rank column no longer follows. \texttt{solo}, \texttt{reconfiguration} and \texttt{generating} have no prior value: the first was not among the architectures compared in that table and the other two are introduced here.}
+\end{table}
+
+\begin{table}[H]
+  \centering
   \caption{Static architectures on o4-mini, MedQA-EXT ($n=214$). Row shading = Top-1 accuracy tier within this cell. Avg tests is unavailable for \texttt{solo}, which has no Measurement Agent.}
   \label{tab:appB-o4mini-medqa}
   \resizebox{\linewidth}{!}{%
