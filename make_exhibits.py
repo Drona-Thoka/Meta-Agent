@@ -132,6 +132,51 @@ def A_coverage():
     ax.set_title("Greedy coverage by number of\narchitectures combined (MedQA-EXT)", fontsize=11)
     save(fig, "A1_coverage_curve", "A", "Greedy coverage: complementarity saturates after 2 architectures.")
 
+def M1_complementarity():
+    """MAIN Figure 1: greedy coverage above, win-count decomposition below.
+
+    One figure with two panels rather than two separate PDFs stacked in the float. Stacking two
+    files of different natural widths at the same \\linewidth rendered them at different type
+    sizes -- 1.08x and 0.91x, an 18% mismatch inside a single figure.
+    """
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(S.WIDE, 4.7),
+                                   gridspec_kw=dict(height_ratios=[1.0, 1.15], hspace=0.62))
+
+    # --- top: greedy coverage ------------------------------------------------
+    for m in MODELS:
+        gc = D.greedy_coverage(m, "MedQA")
+        x = range(1, len(gc["coverage"]) + 1)
+        ax1.plot(x, gc["coverage"], "-o", color=S.MCOLOR[m], ms=4.5, lw=1.8)
+        ax1.annotate(m, (list(x)[-1], gc["coverage"][-1]), xytext=(6, 0),
+                     textcoords="offset points", va="center", fontsize=8.5, color=S.MCOLOR[m])
+    ax1.set_xlabel("number of architectures combined (greedy)", fontsize=9)
+    ax1.set_ylabel("cases covered (%)\n[Top-7]", fontsize=9)
+    ax1.set_xticks(range(1, 6)); ax1.set_ylim(60, 100); ax1.set_xlim(0.85, 6.1)
+    ax1.set_title("Greedy coverage as architectures are combined (MedQA-EXT)",
+                  fontsize=9.5, pad=5)
+
+    # --- bottom: win-count decomposition -------------------------------------
+    labels, none, one, few, allc = [], [], [], [], []
+    for m in MODELS:
+        for ds, _ in D.DSETS:
+            wd = D.win_distribution(m, ds); c = wd["counts"]; nn = wd["n"]
+            labels.append(f"{m}\n{D.DS_DISPLAY[ds]}")
+            none.append(100 * c[0] / nn); one.append(100 * c[1] / nn)
+            few.append(100 * (c[2] + c[3] + c[4]) / nn); allc.append(100 * c[5] / nn)
+    x = np.arange(len(labels))
+    ax2.bar(x, none, color=S.CORAL, label="won by none (unsolvable)")
+    ax2.bar(x, one, bottom=none, color=S.GRAY, label="won by exactly one (routable)")
+    ax2.bar(x, few, bottom=np.array(none) + one, color="#8fd0c0", label="won by 2\u20134")
+    ax2.bar(x, allc, bottom=np.array(none) + one + few, color=S.TEAL, label="won by all")
+    ax2.set_xticks(x); ax2.set_xticklabels(labels, fontsize=7.5)
+    ax2.set_ylabel("% of cases", fontsize=9); ax2.set_ylim(0, 100)
+    ax2.set_title("Cases by how many architectures solve them", fontsize=9.5, pad=5)
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    ax2.legend(fontsize=7.2, ncol=4, loc="lower center", bbox_to_anchor=(0.5, -0.60),
+               columnspacing=1.1, handlelength=1.3, handletextpad=0.5)
+    save(fig, "M1_complementarity", "A", "Figure 1: greedy coverage and the win-count split.")
+
+
 def A_gap_bars():
     fig, ax = plt.subplots(figsize=(S.WIDE, 3.0))
     x = np.arange(len(MODELS)); w = 0.35
@@ -365,7 +410,7 @@ def fig_reconfiguration():
     fig.tight_layout()
     save(fig, "J2_reconfiguration", "S4.2", "Reconfiguration Architecture accuracy vs. Dynamic Selection and the 5 static baselines.")
 
-ALL = {"T1": table_benchmark, "B1": table_routing, "E1": table_prior_vs_new,
+ALL = {"M1": M1_complementarity, "T1": table_benchmark, "B1": table_routing, "E1": table_prior_vs_new,
        "A1": A_coverage, "A2": A_gap_bars, "D1": D_variance, "D2": D_permutation,
        "E2": E_bump, "F1": F_capability, "G1": G_difficulty, "H1": H_generate, "I1": I_phi,
        "J1": table_baseline_avg, "J2": fig_reconfiguration}
