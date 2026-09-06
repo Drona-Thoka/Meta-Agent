@@ -1,5 +1,10 @@
 # Experiment Runbook — o4-mini reasoning tier
 
+> **2026-08-31 — adversarial turn-budget fix.** `baselines/adversarial.py` ran at
+> `TOTAL_INFERENCES=10` / `CONSULTATION_TURNS=5` while every other arm used 20/20, and the
+> cap bound in all 334 runs on all three models. Constants are now 20/20; the affected arm
+> is being re-run. See `RERUN_ADVERSARIAL.md` before using any adversarial numbers.
+
 All scripts are **resumable**: each skips scenario IDs already present in its log, so an
 interrupted run continues cleanly on relaunch. Run these in your own terminal (PowerShell),
 not via an assistant background task.

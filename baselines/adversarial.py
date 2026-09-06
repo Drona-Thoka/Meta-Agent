@@ -12,6 +12,7 @@ THREADS = int(os.environ.get("THREADS", "1"))
 _LOG_LOCK = threading.Lock()
 _BERT_LOCK = threading.RLock()
 _TOK_LOCK = threading.Lock()
+_CACHE_LOCK = threading.Lock()
 
 
 load_dotenv()
@@ -33,8 +34,8 @@ def _shard_range(n):
     end = n if SHARD_END is None else min(n, SHARD_END)
     return range(start, end)
 
-TOTAL_INFERENCES = 10
-CONSULTATION_TURNS = 5
+TOTAL_INFERENCES = 20   # patient-questioning turns; matches the other four baselines
+CONSULTATION_TURNS = 20 # specialist-consult rounds; matches the other four baselines
 CRITIC_TURNS = 3      # rounds of adversarial critic review after the specialist consultation
 
 
@@ -357,11 +358,15 @@ def _nejm_tests_cache_load():
     return {}
 
 def _nejm_tests_cache_store(key, tests):
+    """Add one entry to the shared test-name cache (atomic; safe under THREADS > 1)."""
     os.makedirs(os.path.dirname(NEJM_TESTS_CACHE), exist_ok=True)
-    cache = _nejm_tests_cache_load()
-    cache[key] = tests
-    with open(NEJM_TESTS_CACHE, "w") as f:
-        json.dump(cache, f, indent=2)
+    with _CACHE_LOCK:
+        cache = _nejm_tests_cache_load()
+        cache[key] = tests
+        tmp = f"{NEJM_TESTS_CACHE}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump(cache, f, indent=2)
+        os.replace(tmp, NEJM_TESTS_CACHE)
 
 class BaseScenario:
     def __init__(self, scenario_dict):
@@ -870,20 +875,33 @@ def run_adversarial_experiment(dataset, total_inferences, consultation_turns, ma
 
 
     _todo = [i for i in _shard_range(min(NUM_SCENARIOS, max_scenarios)) if i not in completed_scenario_ids]
-    _counts = {"sim": 0, "correct": 0}
+    _counts = {"sim": 0, "correct": 0, "failed": 0}
     _cnt_lock = threading.Lock()
     def _work(scenario_idx):
-        scenario = scenario_loader.get_scenario(id=scenario_idx)
-        if scenario is None:
-            return
-        run_log, is_correct = run_adversarial_scenario(
-            scenario, dataset, total_inferences, consultation_turns, scenario_idx 
-        )
-        log_scenario_data(run_log, log_file)
-        with _cnt_lock:
-            _counts["sim"] += 1
-            if is_correct:
-                _counts["correct"] += 1
+        """One scenario. Never raises: a single bad case must not discard the whole run.
+
+        ThreadPoolExecutor.map re-raises the first failure at the call site, which would
+        abandon every scenario still in flight -- and since a scenario is only logged once it
+        completes end to end, that silently throws away hours of finished API work. Failures
+        are counted and printed instead, and the scenario stays absent from the log so a later
+        resume picks it up.
+        """
+        try:
+            scenario = scenario_loader.get_scenario(id=scenario_idx)
+            if scenario is None:
+                return
+            run_log, is_correct = run_adversarial_scenario(
+                scenario, dataset, total_inferences, consultation_turns, scenario_idx 
+            )
+            log_scenario_data(run_log, log_file)
+            with _cnt_lock:
+                _counts["sim"] += 1
+                if is_correct:
+                    _counts["correct"] += 1
+        except Exception as e:
+            with _cnt_lock:
+                _counts["failed"] += 1
+            print(f"[scenario {scenario_idx}] FAILED: {type(e).__name__}: {e}", flush=True)
     if THREADS > 1:
         _get_client()
         with ThreadPoolExecutor(max_workers=THREADS) as _ex:
@@ -893,6 +911,9 @@ def run_adversarial_experiment(dataset, total_inferences, consultation_turns, ma
             _work(_i)
     total_simulated_current_session += _counts["sim"]
     total_correct_current_session += _counts["correct"]
+    if _counts["failed"]:
+        print(f"{_counts['failed']} scenario(s) failed and were not logged; "
+              f"re-run the same command to retry just those.", flush=True)
         
     if total_simulated_current_session > 0:
         accuracy_current_session = (total_correct_current_session / total_simulated_current_session) * 100
