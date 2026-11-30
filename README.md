@@ -1,7 +1,13 @@
 # Meta-Agent
 
-Code, data, and analysis for *An Empirical Evaluation of LLM Multi-Agent System Architecture
-Synchronization and Orchestration for Clinical Diagnosis*.
+Code, data, and analysis for *An Evaluation of Synchronization and Adaptive Routing Performance
+in LLM Multi-Agent Systems for Clinical Diagnosis* (Workshop on Evaluation of Interactive Agents
+@ NeurIPS 2026).
+
+**[Project page](https://evaluation-of-routing-llm-mas-clinical.github.io)** (interactive
+architecture diagrams, every case's transcript, results explorer) ·
+**[Paper](https://openreview.net/forum?id=KBFxkm2o7e)** ·
+**[Run logs](https://github.com/Drona-Thoka/Meta-Agent/releases/tag/v1.0)**
 
 The study evaluates five **static** multi-agent architectures and three **orchestrating**
 architectures on clinical diagnosis, against three routing ablations, across three model
@@ -9,7 +15,8 @@ families and two datasets — 334 scenarios per architecture per model.
 Ten of the architectures are runnable scripts; the theoretical routing limit is computed from the
 static baselines' logs rather than run.
 
-**The raw logs are distributed here.** 
+**The raw logs are distributed** as a [v1.0 release](https://github.com/Drona-Thoka/Meta-Agent/releases/tag/v1.0)
+download. Unzip `Meta-Agent-logs-v1.0.zip` at the repository root to rebuild the figures.
 
 ## Quickstart
 

@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{title}}</title>
+  <meta name="description" content="{{description}}">
+  <meta property="og:title" content="{{title}}">
+  <meta property="og:description" content="{{description}}">
+  <meta property="og:type" content="website">
+  <meta name="citation_title" content="{{title}}">
+  <meta name="citation_author" content="{{citation_author}}">
+  <meta name="citation_publication_date" content="2026">
+  <meta name="citation_conference_title" content="{{venue}}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;500;600;700&family=Noto+Sans+Mono&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./static/css/bulma.min.css">
+  <link rel="stylesheet" href="./static/css/site.css">
+  <link rel="icon" href="./static/images/favicon.svg">
+</head>
+<body>
+
+<section class="hero">
+  <div class="hero-body">
+    <div class="container is-max-desktop has-text-centered">
+      <h1 class="title is-2 publication-title">{{title}}</h1>
+      <div class="is-size-5 publication-authors">
+        <span class="author-block">{{author}}</span>
+      </div>
+      <div class="is-size-6 publication-affil">{{affiliation}}</div>
+      <div class="publication-venue">{{venue}}</div>
+      <div class="publication-links">{{links}}</div>
+    </div>
+  </div>
+</section>
+
+<section class="section teaser" id="architectures">
+  <div class="container is-max-desktop">
+    <h2 class="title is-3 has-text-centered">The architectures</h2>
+    <p class="section-intro has-text-centered">Click an agent to read its role and its prompts. Press play to step through one case.</p>
+    <div id="arch-tabs" class="pill-row" role="tablist" aria-label="Architecture"></div>
+    <div class="arch-stage">
+      <div class="arch-figure">
+        <svg id="arch-svg" viewBox="0 0 1100 360" role="img" aria-labelledby="arch-caption"></svg>
+        <div class="arch-controls">
+          <button class="btn-small" id="arch-play" type="button">Play</button>
+          <span id="arch-step" class="muted small" aria-live="polite"></span>
+        </div>
+        <p id="arch-caption" class="figure-caption"></p>
+      </div>
+      <aside id="arch-panel" class="arch-panel" aria-live="polite"></aside>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="abstract">
+  <div class="container is-max-desktop">
+    <h2 class="title is-3 has-text-centered">Abstract</h2>
+    <div class="content has-text-justified">
+      <p>{{abstract}}</p>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="results">
+  <div class="container is-max-desktop">
+    <h2 class="title is-3 has-text-centered">Results</h2>
+    {{results}}
+  </div>
+</section>
+
+<section class="section band" id="wall">
+  <div class="container">
+    <h2 class="title is-3 has-text-centered">Every case, every architecture</h2>
+    <p class="section-intro has-text-centered">One column per case, one row per architecture. Click any cell to read that run.</p>
+    <div class="filters" id="wall-filters"></div>
+    <div id="wall-summary" class="wall-summary"></div>
+    <div class="wall-scroll"><svg id="wall-svg" role="img" aria-label="Per-case correctness grid"></svg></div>
+    <div id="wall-legend" class="legend"></div>
+  </div>
+</section>
+
+<section class="section" id="replay">
+  <div class="container is-max-desktop">
+    <h2 class="title is-3 has-text-centered">Read a run</h2>
+    <p class="section-intro has-text-centered">The full transcript of any case, as the agents wrote it.</p>
+    <div class="filters" id="replay-filters"></div>
+    <div id="replay-outcomes" class="outcome-row"></div>
+    <div id="replay-body" class="replay-body"></div>
+  </div>
+</section>
+
+<section class="section band" id="explorer">
+  <div class="container is-max-desktop">
+    <h2 class="title is-3 has-text-centered">Accuracy by model, dataset and k</h2>
+    <div class="filters" id="explorer-filters"></div>
+    <div id="explorer-chart" class="chart"></div>
+    <details class="table-view">
+      <summary>Table view</summary>
+      <div id="explorer-table"></div>
+    </details>
+  </div>
+</section>
+
+<section class="section" id="pipelines">
+  <div class="container is-max-desktop">
+    <h2 class="title is-3 has-text-centered">What the Generating Architecture built</h2>
+    <p class="section-intro has-text-centered">Every pipeline the graph-generating agent designed, grouped by shape.</p>
+    <div class="filters" id="pipe-filters"></div>
+    <div id="pipe-summary" class="muted small"></div>
+    <div id="pipe-list"></div>
+  </div>
+</section>
+
+<section class="section band" id="data">
+  <div class="container is-max-desktop content">
+    <h2 class="title is-3">Code and data</h2>
+    {{data_section}}
+  </div>
+</section>
+
+<section class="section" id="BibTeX">
+  <div class="container is-max-desktop content">
+    <h2 class="title is-3">BibTeX</h2>
+    <pre><code id="bibtex">{{bibtex}}</code></pre>
+    <button class="btn-small" type="button" id="copy-bib">Copy</button>
+  </div>
+</section>
+
+<footer class="footer">
+  <div class="container is-max-desktop content has-text-centered small">
+    <p>Page template from <a href="https://github.com/nerfies/nerfies.github.io">Nerfies</a>, used under
+      <a rel="license" href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</p>
+  </div>
+</footer>
+
+<div id="tooltip" class="tooltip" role="status" hidden></div>
+<script src="./static/js/common.js"></script>
+<script src="./static/js/diagrams.js"></script>
+<script src="./static/js/explorer.js"></script>
+<script src="./static/js/wall.js"></script>
+<script src="./static/js/replay.js"></script>
+<script src="./static/js/pipelines.js"></script>
+</body>
+</html>
