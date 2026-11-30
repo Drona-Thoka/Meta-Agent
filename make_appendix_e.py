@@ -274,13 +274,13 @@ def d_adversarial():
     fig, ax = canvas(3.15, sub_lines=2)
     title(ax, "adversarial — self-critique loop",
           "The Doctor interviews and proposes a diagnosis, a Critic attacks the reasoning, and the\n"
-          "Doctor revises. Caps: 10 patient turns, 3 critic rounds.")
+          "Doctor revises. Caps: 20 patient turns, 3 critic rounds.")
     p = box(ax, 0.15, 1.85, 1.3, 0.85, "Patient", "patient")
     d = box(ax, 2.05, 1.85, 1.9, 0.85, "Doctor", "doctor")
     c = box(ax, 2.05, 0.20, 1.9, 0.80, "Critic", "critic")
     j = box(ax, 7.10, 1.80, 2.35, 0.95, DX, "coordinator")
     link(ax, p, d, both=True)
-    self_loop(ax, d, "×10 turns")
+    self_loop(ax, d, "×20 turns")
     link(ax, d, j, "revised diagnosis")
     # the two legs of the critique loop get their own x, so neither is drawn over the other
     # or hidden behind the Doctor box the way the old single arc was
