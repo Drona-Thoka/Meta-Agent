@@ -1,4 +1,4 @@
-# Meta-Agent
+# README
 
 Code, data, and analysis for *An Evaluation of Synchronization and Adaptive Routing Performance
 in LLM Multi-Agent Systems for Clinical Diagnosis* (Workshop on Evaluation of Interactive Agents
