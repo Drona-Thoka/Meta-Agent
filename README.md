@@ -1,7 +1,13 @@
 # Meta-Agent
 
-Code, data, and analysis for *An Empirical Evaluation of LLM Multi-Agent System Architecture
-Synchronization and Orchestration for Clinical Diagnosis*.
+Code, data, and analysis for *An Evaluation of Synchronization and Adaptive Routing Performance
+in LLM Multi-Agent Systems for Clinical Diagnosis* (Workshop on Evaluation of Interactive Agents
+@ NeurIPS 2026).
+
+**[Project page](https://evaluation-of-routing-llm-mas-clinical.github.io)** (interactive
+architecture diagrams, every case's transcript, results explorer) ·
+**[Paper](https://openreview.net/forum?id=KBFxkm2o7e)** ·
+**[Run logs](https://github.com/Drona-Thoka/Meta-Agent/releases/tag/v1.0)**
 
 The study evaluates five **static** multi-agent architectures and three **orchestrating**
 architectures on clinical diagnosis, against three routing ablations, across three model
@@ -34,20 +40,23 @@ independently:
 | Runner code, analysis, figure builders | ✅ | ~1 MB |
 | Scenario data (MedQA, NEJM, NEJM-Extended) | ✅ | 648 KB |
 | Built figures — the 59 PDFs the manuscript includes | ✅ | 1.6 MB |
-| **Raw per-scenario run logs** | ❌ **not in this repo** | **~710 MB** |
+| **Raw per-scenario run logs** | 📦 [v1.0 release](https://github.com/Drona-Thoka/Meta-Agent/releases/tag/v1.0) | 179 MB zipped, ~800 MB unpacked |
 | Figure PNG previews, `gallery.html` | ❌ regenerable | 11 MB |
 
-**The raw logs are not distributed here.** Every number, table, and figure in the paper is
-derived from the per-scenario JSON logs written under `baselines/logs*/` and
-`orchestration/logs*/`, and those are gitignored (~710 MB across three models). This has one
-consequence worth being blunt about:
+**The raw logs are a release download, not part of the repo.** Every number, table, and figure
+in the paper is derived from the per-scenario JSON logs under `baselines/logs*/` and
+`orchestration/logs*/`, which are gitignored. A fresh clone cannot rebuild the figures until
+they are in place: download `Meta-Agent-logs-v1.0.zip` from the
+[v1.0 release](https://github.com/Drona-Thoka/Meta-Agent/releases/tag/v1.0) and unzip it at the
+repository root. Its `README.txt` maps each folder to its model. The archive also holds the
+adversarial arm's first run at 10/5 turns (`*_adversarial_t10_log.json`) as a turn-budget
+ablation; the paper reports the 20/20 run.
 
-> **A fresh clone cannot rebuild the figures.** `make_figures.py` and friends read the logs;
-> without them they will find no data. The built PDFs are included so the exhibits themselves
-> can be inspected, but regenerating or re-analyzing them requires the logs.
+The alternative is to re-run the suite (see [Reproducing from scratch](#reproducing-from-scratch)
+— budget ~$1,400 and several days).
 
-To get them, either request the log archive from the author, or re-run the suite (see
-[Reproducing from scratch](#reproducing-from-scratch) — budget ~$1,400 and several days).
+The project page is generated from the same logs by `python build_site.py --out <site checkout>`;
+its hand-written source is in `site_src/`.
 
 Two further caveats on exact reproduction:
 

@@ -1,0 +1,843 @@
+{
+ "_comment": "Diagram spec for the clickable architecture figures. Nodes sit on a 4-column x 3-row grid (col may be fractional); diagrams.js maps it to a 1100x360 viewBox. Agent text is never written here: 'text' points at a paper paragraph (architecture_text key, or 'agent_system') and a regex that picks its sentences; 'prompts' lists Appendix F table captions verbatim. build_site.py fails if a caption is missing from the paper.",
+ "agents": {
+  "patient": {
+   "name": "Patient Agent",
+   "kind": "patient",
+   "text": {
+    "para": "agent_system",
+    "match": "Patient Agent presents"
+   },
+   "prompts": [
+    "Patient Agent Initial Prompt"
+   ]
+  },
+  "doctor": {
+   "name": "Doctor Agent",
+   "kind": "doctor",
+   "text": {
+    "para": "agent_system",
+    "match": "Doctor Agent leads"
+   },
+   "prompts": [
+    "Doctor Agent Inference-Patient System Prompt",
+    "Doctor Agent Inference-Patient Prompt (dialogue continuation)",
+    "Doctor Agent Presentation Addendum (appended to the base system prompt in the multi-agent baselines)",
+    "Doctor Agent Specialist Selection Prompt",
+    "Doctor Agent Final Diagnosis Prompt",
+    "Doctor Agent Final Diagnosis System Prompt"
+   ]
+  },
+  "solo_doctor": {
+   "name": "Doctor Agent",
+   "kind": "doctor",
+   "text": {
+    "para": "Solo Baseline",
+    "match": "."
+   },
+   "prompts": [
+    "Solo (Minimalist) Doctor Initial Prompt"
+   ]
+  },
+  "adv_doctor": {
+   "name": "Doctor Agent",
+   "kind": "doctor",
+   "text": {
+    "para": "agent_system",
+    "match": "Doctor Agent leads"
+   },
+   "prompts": [
+    "Doctor Agent Inference-Patient System Prompt",
+    "Doctor Agent Inference-Patient Prompt (dialogue continuation)",
+    "Doctor Agent Specialist Selection Prompt",
+    "Doctor Agent Final Diagnosis Prompt",
+    "Doctor Agent Final Diagnosis System Prompt",
+    "Doctor Agent Revise-Diagnosis Prompt",
+    "Doctor Agent Revise-Diagnosis System Prompt"
+   ]
+  },
+  "measurement": {
+   "name": "Measurement Agent",
+   "kind": "support",
+   "text": {
+    "para": "agent_system",
+    "match": "Measurement Agent"
+   },
+   "prompts": [
+    "Measurement Agent Initial Prompt"
+   ]
+  },
+  "specialist": {
+   "name": "Specialist Agent",
+   "kind": "support",
+   "text": {
+    "para": "agent_system",
+    "match": "Specialist Agent"
+   },
+   "prompts": [
+    "Specialist Agent Initial Prompt"
+   ]
+  },
+  "moderator": {
+   "name": "Moderator Agent",
+   "kind": "judge",
+   "text": {
+    "para": "agent_system",
+    "match": "Moderator Agent|same LLM class"
+   },
+   "prompts": [
+    "Grading Prompt – the Top-k / is_correct judge",
+    "Grading System Prompt"
+   ]
+  },
+  "handoff_check": {
+   "name": "Confidence check",
+   "kind": "review",
+   "text": {
+    "para": "Handoff Baseline",
+    "match": "confidence|switches"
+   },
+   "prompts": []
+  },
+  "critic": {
+   "name": "Critic Agent",
+   "kind": "review",
+   "text": {
+    "para": "Adversarial Baseline",
+    "match": "."
+   },
+   "prompts": [
+    "Critic Agent Initial System Prompt"
+   ]
+  },
+  "coordinator": {
+   "name": "Coordinator Agent",
+   "kind": "review",
+   "text": {
+    "para": "Hierarchical Baseline",
+    "match": "coordinator"
+   },
+   "prompts": [
+    "Coordinator Agent Midpoint Advice System Prompt",
+    "Coordinator Agent Midpoint Advice Prompt",
+    "Coordinator Agent Synthesize-Analysis System Prompt",
+    "Coordinator Agent Synthesize-Analysis Prompt",
+    "Coordinator Agent Finalize-Diagnosis Prompt",
+    "Coordinator Agent Finalize-Diagnosis System Prompt"
+   ]
+  },
+  "worker": {
+   "name": "Worker Agent",
+   "kind": "doctor",
+   "text": {
+    "para": "Hierarchical Baseline",
+    "match": "worker"
+   },
+   "prompts": [
+    "Doctor Agent Inference-Patient System Prompt",
+    "Doctor Agent Inference-Patient Prompt (dialogue continuation)",
+    "Doctor Agent Specialist Selection Prompt",
+    "Doctor Agent Final Diagnosis Prompt",
+    "Doctor Agent Final Diagnosis System Prompt"
+   ]
+  },
+  "red_doctor": {
+   "name": "Doctor Agent",
+   "kind": "doctor",
+   "text": {
+    "para": "Redundant Baseline",
+    "match": "doctors"
+   },
+   "prompts": [
+    "Doctor Agent Inference-Patient System Prompt",
+    "Doctor Agent Inference-Patient Prompt (dialogue continuation)",
+    "Doctor Agent Specialist Selection Prompt",
+    "Doctor Agent Final Diagnosis Prompt",
+    "Doctor Agent Final Diagnosis System Prompt"
+   ]
+  },
+  "tiebreaker": {
+   "name": "Tie-breaker Agent",
+   "kind": "review",
+   "text": {
+    "para": "Redundant Baseline",
+    "match": "tie-breaker|vote"
+   },
+   "prompts": [
+    "Tiebreaker Agent Prompt"
+   ]
+  },
+  "controller": {
+   "name": "Controller Agent",
+   "kind": "meta",
+   "text": {
+    "para": "Reconfiguration Architecture",
+    "match": "."
+   },
+   "prompts": [
+    "Controller Agent System Prompt (selects architecture + tunes parameters)"
+   ]
+  },
+  "chosen": {
+   "name": "Chosen architecture",
+   "kind": "doctor",
+   "text": {
+    "para": "Reconfiguration Architecture",
+    "match": "hyper|handoff"
+   },
+   "prompts": []
+  },
+  "architect": {
+   "name": "Graph-generating agent",
+   "kind": "meta",
+   "text": {
+    "para": "Generating Architecture",
+    "match": "graph-generating|two phases"
+   },
+   "prompts": [
+    "Architect Agent System Prompt",
+    "Architect Agent Node Catalogue (appended reference block within the system prompt)"
+   ]
+  },
+  "builder": {
+   "name": "Builder agent",
+   "kind": "meta",
+   "text": {
+    "para": "Generating Architecture",
+    "match": "builder"
+   },
+   "prompts": []
+  },
+  "compiled": {
+   "name": "Built architecture",
+   "kind": "doctor",
+   "text": {
+    "para": "Generating Architecture",
+    "match": "built architecture"
+   },
+   "prompts": []
+  },
+  "static5": {
+   "name": "Five static architectures",
+   "kind": "doctor",
+   "text": {
+    "para": "Theoretical Routing Limit",
+    "match": "."
+   },
+   "prompts": []
+  },
+  "dynamic": {
+   "name": "Dynamic Selection controller",
+   "kind": "meta",
+   "text": {
+    "para": "Dynamic Selection Architecture",
+    "match": "."
+   },
+   "prompts": [
+    "Dynamic Selection Controller System Prompt (blind router, no answer)"
+   ]
+  },
+  "oracle": {
+   "name": "Oracle Selection controller",
+   "kind": "meta",
+   "text": {
+    "para": "Oracle Selection Architecture",
+    "match": "."
+   },
+   "prompts": [
+    "Oracle Selection Controller System Prompt (sees ground truth)"
+   ]
+  },
+  "random": {
+   "name": "Random selection",
+   "kind": "meta",
+   "text": {
+    "para": "Random Selection Architecture",
+    "match": "."
+   },
+   "prompts": []
+  }
+ },
+ "architectures": [
+  {
+   "id": "solo",
+   "name": "solo",
+   "paper": "Solo Baseline",
+   "figure": "fig:appE1",
+   "nodes": [
+    {
+     "id": "p",
+     "agent": "patient",
+     "col": 0,
+     "row": 1
+    },
+    {
+     "id": "d",
+     "agent": "solo_doctor",
+     "col": 1.5,
+     "row": 1
+    },
+    {
+     "id": "m",
+     "agent": "moderator",
+     "col": 3,
+     "row": 1
+    }
+   ],
+   "edges": [
+    {
+     "from": "d",
+     "to": "p",
+     "both": true,
+     "label": "interview, up to 20 turns",
+     "step": 1
+    },
+    {
+     "from": "d",
+     "to": "m",
+     "label": "Top-7 diagnoses",
+     "step": 2
+    }
+   ]
+  },
+  {
+   "id": "handoff",
+   "name": "handoff",
+   "paper": "Handoff Baseline",
+   "figure": "fig:appE2",
+   "nodes": [
+    {
+     "id": "p",
+     "agent": "patient",
+     "col": 0,
+     "row": 0
+    },
+    {
+     "id": "t",
+     "agent": "measurement",
+     "col": 0,
+     "row": 2
+    },
+    {
+     "id": "d",
+     "agent": "doctor",
+     "col": 1,
+     "row": 1
+    },
+    {
+     "id": "s",
+     "agent": "specialist",
+     "col": 2,
+     "row": 0
+    },
+    {
+     "id": "c",
+     "agent": "handoff_check",
+     "col": 2,
+     "row": 2
+    },
+    {
+     "id": "m",
+     "agent": "moderator",
+     "col": 3,
+     "row": 1
+    }
+   ],
+   "edges": [
+    {
+     "from": "d",
+     "to": "p",
+     "both": true,
+     "label": "interview",
+     "step": 1
+    },
+    {
+     "from": "d",
+     "to": "t",
+     "both": true,
+     "label": "tests",
+     "step": 1
+    },
+    {
+     "from": "d",
+     "to": "s",
+     "both": true,
+     "label": "consult",
+     "step": 2
+    },
+    {
+     "from": "d",
+     "to": "c",
+     "label": "confidence score",
+     "step": 3
+    },
+    {
+     "from": "c",
+     "to": "d",
+     "label": "≥ 0.5: new doctor (up to 3 times)",
+     "step": 4,
+     "curve": -110
+    },
+    {
+     "from": "c",
+     "to": "m",
+     "label": "< 0.5: Top-7 diagnoses",
+     "step": 5
+    }
+   ]
+  },
+  {
+   "id": "hierarchical",
+   "name": "hierarchical",
+   "paper": "Hierarchical Baseline",
+   "figure": "fig:appE3",
+   "nodes": [
+    {
+     "id": "p1",
+     "agent": "patient",
+     "col": 0,
+     "row": 0
+    },
+    {
+     "id": "p2",
+     "agent": "patient",
+     "col": 0,
+     "row": 2
+    },
+    {
+     "id": "w1",
+     "agent": "worker",
+     "label": "Worker 1",
+     "col": 1,
+     "row": 0
+    },
+    {
+     "id": "w2",
+     "agent": "worker",
+     "label": "Worker 2",
+     "col": 1,
+     "row": 2
+    },
+    {
+     "id": "s",
+     "agent": "specialist",
+     "label": "Specialist + tests",
+     "col": 1,
+     "row": 1
+    },
+    {
+     "id": "co",
+     "agent": "coordinator",
+     "col": 2,
+     "row": 1
+    },
+    {
+     "id": "m",
+     "agent": "moderator",
+     "col": 3,
+     "row": 1
+    }
+   ],
+   "edges": [
+    {
+     "from": "w1",
+     "to": "p1",
+     "both": true,
+     "label": "interview",
+     "step": 1
+    },
+    {
+     "from": "w2",
+     "to": "p2",
+     "both": true,
+     "label": "interview",
+     "step": 1
+    },
+    {
+     "from": "w1",
+     "to": "s",
+     "both": true,
+     "step": 2
+    },
+    {
+     "from": "w2",
+     "to": "s",
+     "both": true,
+     "step": 2
+    },
+    {
+     "from": "w1",
+     "to": "co",
+     "both": true,
+     "label": "reasoning, midpoint advice",
+     "step": 3
+    },
+    {
+     "from": "w2",
+     "to": "co",
+     "both": true,
+     "step": 3
+    },
+    {
+     "from": "co",
+     "to": "m",
+     "label": "Top-7 diagnoses",
+     "step": 4
+    }
+   ]
+  },
+  {
+   "id": "redundant",
+   "name": "redundant",
+   "paper": "Redundant Baseline",
+   "figure": "fig:appE4",
+   "nodes": [
+    {
+     "id": "p1",
+     "agent": "patient",
+     "col": 0,
+     "row": 0
+    },
+    {
+     "id": "p2",
+     "agent": "patient",
+     "col": 0,
+     "row": 2
+    },
+    {
+     "id": "d1",
+     "agent": "red_doctor",
+     "label": "Doctor 1",
+     "col": 1,
+     "row": 0
+    },
+    {
+     "id": "d2",
+     "agent": "red_doctor",
+     "label": "Doctor 2",
+     "col": 1,
+     "row": 2
+    },
+    {
+     "id": "s",
+     "agent": "specialist",
+     "label": "Specialist + tests",
+     "col": 1,
+     "row": 1
+    },
+    {
+     "id": "v",
+     "agent": "tiebreaker",
+     "col": 2,
+     "row": 1
+    },
+    {
+     "id": "m",
+     "agent": "moderator",
+     "col": 3,
+     "row": 1
+    }
+   ],
+   "edges": [
+    {
+     "from": "d1",
+     "to": "p1",
+     "both": true,
+     "label": "interview",
+     "step": 1
+    },
+    {
+     "from": "d2",
+     "to": "p2",
+     "both": true,
+     "label": "interview",
+     "step": 1
+    },
+    {
+     "from": "d1",
+     "to": "s",
+     "both": true,
+     "step": 2
+    },
+    {
+     "from": "d2",
+     "to": "s",
+     "both": true,
+     "step": 2
+    },
+    {
+     "from": "d1",
+     "to": "v",
+     "label": "diagnosis list + vote",
+     "step": 3
+    },
+    {
+     "from": "d2",
+     "to": "v",
+     "step": 3
+    },
+    {
+     "from": "v",
+     "to": "m",
+     "label": "winning list",
+     "step": 4
+    }
+   ]
+  },
+  {
+   "id": "adversarial",
+   "name": "adversarial",
+   "paper": "Adversarial Baseline",
+   "figure": "fig:appE5",
+   "nodes": [
+    {
+     "id": "p",
+     "agent": "patient",
+     "col": 0,
+     "row": 0
+    },
+    {
+     "id": "t",
+     "agent": "measurement",
+     "col": 0,
+     "row": 2
+    },
+    {
+     "id": "d",
+     "agent": "adv_doctor",
+     "col": 1,
+     "row": 1
+    },
+    {
+     "id": "s",
+     "agent": "specialist",
+     "col": 2,
+     "row": 0
+    },
+    {
+     "id": "c",
+     "agent": "critic",
+     "col": 2,
+     "row": 2
+    },
+    {
+     "id": "m",
+     "agent": "moderator",
+     "col": 3,
+     "row": 1
+    }
+   ],
+   "edges": [
+    {
+     "from": "d",
+     "to": "p",
+     "both": true,
+     "label": "interview",
+     "step": 1
+    },
+    {
+     "from": "d",
+     "to": "t",
+     "both": true,
+     "label": "tests",
+     "step": 1
+    },
+    {
+     "from": "d",
+     "to": "s",
+     "both": true,
+     "label": "consult",
+     "step": 2
+    },
+    {
+     "from": "d",
+     "to": "c",
+     "label": "proposed diagnosis",
+     "step": 3,
+     "curve": -45
+    },
+    {
+     "from": "c",
+     "to": "d",
+     "label": "critique, 3 rounds",
+     "step": 4,
+     "curve": -45
+    },
+    {
+     "from": "d",
+     "to": "m",
+     "label": "revised Top-7",
+     "step": 5
+    }
+   ]
+  },
+  {
+   "id": "adjust",
+   "name": "reconfiguration",
+   "paper": "Reconfiguration Architecture",
+   "figure": "fig:appE6",
+   "nodes": [
+    {
+     "id": "c",
+     "agent": "controller",
+     "col": 0.5,
+     "row": 1
+    },
+    {
+     "id": "a",
+     "agent": "chosen",
+     "col": 1.75,
+     "row": 1
+    },
+    {
+     "id": "m",
+     "agent": "moderator",
+     "col": 3,
+     "row": 1
+    }
+   ],
+   "edges": [
+    {
+     "from": "c",
+     "to": "a",
+     "label": "architecture + parameters",
+     "step": 1
+    },
+    {
+     "from": "a",
+     "to": "m",
+     "label": "Top-7 diagnoses",
+     "step": 2
+    }
+   ]
+  },
+  {
+   "id": "generate",
+   "name": "generating",
+   "paper": "Generating Architecture",
+   "figure": "fig:appE7",
+   "nodes": [
+    {
+     "id": "g",
+     "agent": "architect",
+     "col": 0,
+     "row": 1,
+     "label": "Architect Agent"
+    },
+    {
+     "id": "b",
+     "agent": "builder",
+     "col": 1,
+     "row": 1
+    },
+    {
+     "id": "r",
+     "agent": "compiled",
+     "col": 2,
+     "row": 1
+    },
+    {
+     "id": "m",
+     "agent": "moderator",
+     "col": 3,
+     "row": 1
+    }
+   ],
+   "edges": [
+    {
+     "from": "g",
+     "to": "b",
+     "label": "proposed graph",
+     "step": 1
+    },
+    {
+     "from": "b",
+     "to": "r",
+     "label": "repaired graph",
+     "step": 2
+    },
+    {
+     "from": "r",
+     "to": "m",
+     "label": "Top-7 diagnoses",
+     "step": 3
+    }
+   ]
+  },
+  {
+   "id": "selection",
+   "name": "selection",
+   "paper": "Dynamic Selection Architecture",
+   "figure": "fig:appE8",
+   "nodes": [
+    {
+     "id": "a",
+     "agent": "static5",
+     "col": 0.5,
+     "row": 1
+    },
+    {
+     "id": "dy",
+     "agent": "dynamic",
+     "col": 1.75,
+     "row": 0,
+     "label": "Dynamic Selection"
+    },
+    {
+     "id": "or",
+     "agent": "oracle",
+     "col": 1.75,
+     "row": 1,
+     "label": "Oracle Selection"
+    },
+    {
+     "id": "ra",
+     "agent": "random",
+     "col": 1.75,
+     "row": 2,
+     "label": "Random Selection"
+    },
+    {
+     "id": "m",
+     "agent": "moderator",
+     "label": "Reported diagnosis",
+     "col": 3,
+     "row": 1
+    }
+   ],
+   "edges": [
+    {
+     "from": "a",
+     "to": "dy",
+     "step": 1
+    },
+    {
+     "from": "a",
+     "to": "or",
+     "step": 1
+    },
+    {
+     "from": "a",
+     "to": "ra",
+     "step": 1
+    },
+    {
+     "from": "dy",
+     "to": "m",
+     "label": "one architecture's result",
+     "step": 2
+    },
+    {
+     "from": "or",
+     "to": "m",
+     "step": 2
+    },
+    {
+     "from": "ra",
+     "to": "m",
+     "step": 2
+    }
+   ]
+  }
+ ]
+}
