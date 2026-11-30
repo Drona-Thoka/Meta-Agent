@@ -248,8 +248,10 @@ RESULT_FLOATS = {
     "section:Results-Synchronization": ["fig:E2", "fig:I1"],
     "section:Results-Robustness": ["fig:F28"],
 }
+SITE_URL = "https://evaluation-of-routing-llm-mas-clinical.github.io/"
 LINKS = {
     "paper": "https://openreview.net/forum?id=KBFxkm2o7e",
+    "pdf": "https://openreview.net/pdf?id=KBFxkm2o7e",
     "code": "https://github.com/Drona-Thoka/Meta-Agent",
     "logs": "https://github.com/Drona-Thoka/Meta-Agent/releases/tag/v1.0",
 }
@@ -332,11 +334,19 @@ def render_index(out_dir, paper):
     if LINKS["logs"]:
         links.append(button("logs", "Logs", LINKS["logs"]))
     links.append(button("bib", "BibTeX", "#BibTeX"))
-    first_two = " ".join(sentences(paper["abstract"])[2:4])
+    # One abstract sentence, short enough that search results show it whole.
+    description = sentences(paper["abstract"])[2]
+    ld = {"@context": "https://schema.org", "@type": "ScholarlyArticle",
+          "headline": paper["title"], "name": paper["title"], "abstract": paper["abstract"],
+          "author": [{"@type": "Person", "name": paper["author"]}], "datePublished": "2026",
+          "url": SITE_URL, "image": SITE_URL + "static/images/card.png",
+          "sameAs": [LINKS["paper"]], "isPartOf": {"@type": "Event", "name": paper["venue"]}}
     fill = {
         "title": esc(paper["title"]), "venue": esc(paper["venue"]), "author": esc(paper["author"]),
         "affiliation": esc(paper["affiliation"]), "abstract": esc(paper["abstract"]),
-        "description": esc(first_two), "citation_author": esc(paper["author"]),
+        "description": esc(description),
+        "site_url": SITE_URL, "pdf_url": LINKS["pdf"],
+        "jsonld": json.dumps(ld, ensure_ascii=False).replace("</", "<\\/"), "citation_author": esc(paper["author"]),
         "links": "".join(links), "results": results_html(paper), "bibtex": esc(bibtex(paper)),
         "data_section": data_html(paper),
     }
@@ -580,6 +590,53 @@ def render_figures(out_dir, paper_dir):
         doc[0].get_pixmap(dpi=200).save(os.path.join(dst, f"{name}.png"))
 
 
+def font(size, bold=False):
+    from PIL import ImageFont
+    for name in (["segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"] if bold
+                 else ["segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"]):
+        for d in ("C:/Windows/Fonts", "/usr/share/fonts/truetype/dejavu", "/Library/Fonts"):
+            if os.path.exists(os.path.join(d, name)):
+                return ImageFont.truetype(os.path.join(d, name), size)
+    return ImageFont.load_default(size)
+
+
+def render_card(out_dir, paper):
+    """1200x630 link-preview image: the title over Figure 1."""
+    from PIL import Image, ImageDraw
+    W, H, pad = 1200, 630, 48
+    card = Image.new("RGB", (W, H), "white")
+    d = ImageDraw.Draw(card)
+    f_title, f_small = font(40, bold=True), font(24)
+    words, lines, cur = paper["title"].split(), [], ""
+    for w in words:
+        if d.textlength((cur + " " + w).strip(), font=f_title) > W - 2 * pad:
+            lines.append(cur); cur = w
+        else:
+            cur = (cur + " " + w).strip()
+    lines.append(cur)
+    y = pad - 8
+    for line in lines:
+        d.text((pad, y), line, font=f_title, fill="#1a1a1a"); y += 50
+    d.text((pad, y + 4), paper["venue"], font=f_small, fill="#555555"); y += 52
+    fig = Image.open(os.path.join(out_dir, "figs", f"{MAIN_FIGURES[0][1]}.png")).convert("RGB")
+    box_w, box_h = W - 2 * pad, H - y - 24
+    scale = min(box_w / fig.width, box_h / fig.height)
+    fig = fig.resize((int(fig.width * scale), int(fig.height * scale)), Image.LANCZOS)
+    card.paste(fig, ((W - fig.width) // 2, y))
+    card.save(os.path.join(out_dir, "static", "images", "card.png"), optimize=True)
+
+
+def write_crawl_files(out_dir):
+    import datetime
+    today = datetime.date.today().isoformat()
+    with open(os.path.join(out_dir, "robots.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_URL}sitemap.xml\n")
+    with open(os.path.join(out_dir, "sitemap.xml"), "w", encoding="utf-8", newline="\n") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                f"  <url><loc>{SITE_URL}</loc><lastmod>{today}</lastmod></url>\n</urlset>\n")
+
+
 def copy_source(out_dir):
     for dirpath, _, files in os.walk(SRC):
         rel = os.path.relpath(dirpath, SRC)
@@ -656,6 +713,7 @@ def main():
         with open(os.path.join(out, "data", name), "w", encoding="utf-8") as f:
             json.dump(obj, f, ensure_ascii=False, indent=None, separators=(",", ":"))
     print("writing index.html"); render_index(out, paper)
+    render_card(out, paper); write_crawl_files(out)
     if not args.no_cases:
         print("writing case files"); write_cases(out)
     print("done:", out)
