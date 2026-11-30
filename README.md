@@ -9,11 +9,7 @@ families and two datasets — 334 scenarios per architecture per model.
 Ten of the architectures are runnable scripts; the theoretical routing limit is computed from the
 static baselines' logs rather than run.
 
-**The raw logs are not distributed here.** Every number, table, and figure in the paper is
-derived from the per-scenario JSON logs written under `baselines/logs*/` and
-`orchestration/logs*/`.
-
-To get them, either request the log archive from the author, or re-run the suite (1400$ USD approx.).
+**The raw logs are distributed here.** 
 
 ## Quickstart
 
