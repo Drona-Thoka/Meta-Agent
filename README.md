@@ -166,7 +166,7 @@ writes. Set `PRICE_IN_PER_M` / `PRICE_OUT_PER_M` for the model you ran, and
 
 ## Data
 
-`agentclinic_medqa.jsonl`, `agentclinic_nejm.jsonl`, and `agentclinic_nejm_extended.jsonl` are
+`agentclinic_medqa_extended.jsonl` and `agentclinic_nejm_extended.jsonl` are
 the scenario sets, taken from **AgentClinic** (Schmidgall et al.) and used unmodified. MedQA
 derives from USMLE-style questions (Jin et al.); the NEJM set derives from Massachusetts
 General Hospital case records, and this study uses AgentClinic's text summarization of the

@@ -424,7 +424,7 @@ class ScenarioLoader:
     def __init__(self, dataset):
         self.dataset = dataset
         self.scenario_map = {
-            "MedQA": (ScenarioMedQA, "agentclinic_medqa.jsonl"),
+            "MedQA": (ScenarioMedQA, "agentclinic_medqa_extended.jsonl"),
             "MedQA_Ext": (ScenarioMedQA, "agentclinic_medqa_extended.jsonl"),
             "NEJM": (ScenarioNEJM, "agentclinic_nejm.jsonl"),
             "NEJM_Ext": (ScenarioNEJM, "agentclinic_nejm_extended.jsonl"),
